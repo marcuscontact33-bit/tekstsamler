@@ -229,7 +229,7 @@ public class CrawlService extends Service {
     /** Henter ét website og lægger dokument + ordliste i zip-filen. Kører i sin egen tråd. */
     private void doSite(Job job, int idx, String url) {
         Options o = job.o;
-        String label = url.replaceFirst("^https?://", "");
+        String label = url.startsWith("https://") ? url.substring(8) : url.startsWith("http://") ? url.substring(7) : url;
         if (CrawlState.cancelRequested) {
             job.summaries[idx] = "–  " + url + ": ikke hentet (stoppet)\n";
             CrawlState.siteFinished(label);
@@ -485,7 +485,14 @@ public class CrawlService extends Service {
     }
 
     static String safeName(String s) {
-        String n = s.replaceAll("[^\\p{L}\\p{N} ._-]+", "_").trim();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = Character.isLetterOrDigit(c) || c == ' ' || c == '.' || c == '_' || c == '-';
+            if (ok) sb.append(c);
+            else if (sb.length() == 0 || sb.charAt(sb.length() - 1) != '_') sb.append('_');
+        }
+        String n = sb.toString().trim();
         return n.isEmpty() ? "website" : n;
     }
 

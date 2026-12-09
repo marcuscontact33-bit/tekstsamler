@@ -63,7 +63,7 @@ public class WordCounter {
             Matcher m = WORD.matcher(sentence);
             while (m.find()) {
                 String w = m.group().toLowerCase(DA).replace('’', '\'');
-                if (!HAS_LETTER.matcher(w).matches()) { prev1 = prev2 = null; continue; } // rene tal bryder udtryk
+                if (!Txt.hasLetter(w)) { prev1 = prev2 = null; continue; } // rene tal bryder udtryk
                 total++;
                 int[] c = counts.get(w);
                 if (c == null) counts.put(w, new int[]{1}); else c[0]++;

@@ -97,6 +97,8 @@ public class Crawler {
     private static final String MENUS = "nav, header, footer, aside";
     private static final String HIDDEN = "[hidden], [aria-hidden=true], [style*=display:none], [style*=display: none], [id*=cookie], [class*=cookie]";
 
+    private static final Set<String> HEADING_LI_PRE = new HashSet<>(Arrays.asList("h1", "h2", "h3", "h4", "h5", "h6", "li", "pre"));
+
     private static final Set<String> BLOCK_TAGS = new HashSet<>(Arrays.asList(
             "address", "article", "blockquote", "dd", "details", "dialog", "div", "dl", "dt", "fieldset",
             "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hgroup", "hr", "li", "main", "ol",
@@ -192,7 +194,7 @@ public class Crawler {
             if (path == null) return null;
             int slash = path.lastIndexOf('/');
             if (path.substring(slash + 1).contains(".")) path = path.substring(0, slash); // fx /biler/index.html
-            path = path.replaceAll("/+$", "");
+            path = Txt.stripTrailingSlashes(path);
             return path.isEmpty() ? null : path;
         } catch (Exception e) {
             return null;
@@ -233,7 +235,7 @@ public class Crawler {
             if (scheme == null || host == null) return null;
             String path = u.getRawPath();
             if (path == null || path.isEmpty()) path = "/";
-            if (path.length() > 1 && path.endsWith("/")) path = path.replaceAll("/+$", "");
+            if (path.length() > 1 && path.endsWith("/")) path = Txt.stripTrailingSlashes(path);
             if (path.isEmpty()) path = "/";
             String port = u.getPort() == -1 ? "" : ":" + u.getPort();
             String query = u.getRawQuery() == null ? "" : "?" + u.getRawQuery();
@@ -282,7 +284,8 @@ public class Crawler {
             if (text == null) return r;
             boolean inStar = false, lastWasAgent = false;
             for (String raw : text.split("\n")) {
-                String line = raw.replaceAll("#.*", "").trim();
+                int hash = raw.indexOf('#');
+                String line = (hash >= 0 ? raw.substring(0, hash) : raw).trim();
                 int c = line.indexOf(':');
                 if (c < 0) continue;
                 String key = line.substring(0, c).trim().toLowerCase(Locale.ROOT);
@@ -325,15 +328,27 @@ public class Crawler {
             return bestDis < 0 || bestAllow >= bestDis;
         }
 
-        private static boolean matches(String path, String rule) {
+        /** robots.txt-regel: præfiks med * som joker og $ som "slut her" – uden regex. */
+        static boolean matches(String path, String rule) {
             boolean anchored = rule.endsWith("$");
             String r = anchored ? rule.substring(0, rule.length() - 1) : rule;
-            StringBuilder re = new StringBuilder();
-            for (String part : r.split("\\*", -1)) {
-                if (re.length() > 0) re.append(".*");
-                re.append(java.util.regex.Pattern.quote(part));
+            return glob(path, 0, r, 0, anchored);
+        }
+
+        private static boolean glob(String s, int si, String p, int pi, boolean anchored) {
+            while (pi < p.length()) {
+                char c = p.charAt(pi);
+                if (c == '*') {
+                    while (pi < p.length() && p.charAt(pi) == '*') pi++;
+                    if (pi == p.length()) return true;
+                    for (int k = si; k <= s.length(); k++) if (glob(s, k, p, pi, anchored)) return true;
+                    return false;
+                }
+                if (si >= s.length() || s.charAt(si) != c) return false;
+                si++;
+                pi++;
             }
-            return path.matches(re + (anchored ? "" : ".*"));
+            return !anchored || si == s.length();
         }
     }
 
@@ -382,7 +397,7 @@ public class Crawler {
                     Matcher mod = SM_MOD.matcher(m.group(1));
                     if (minDate != null && mod.find()) {
                         java.time.LocalDate d = Metadata.parse(mod.group(1));
-                        if (d != null && d.isBefore(minDate)) { sitemapTooOld++; continue; } // for gammel – gemmes ikke
+                        if (d != null && d.isBefore(minDate)) { sitemapTooOld++; urls.add(new String[]{u, "old"}); continue; } // for gammel
                     }
                     urls.add(new String[]{u, null});
                     if (urls.size() >= MAX_SITEMAP_URLS) break;
@@ -570,16 +585,13 @@ public class Crawler {
         for (String[] sm : sitemapUrls(startUrl, robots, l)) {
             String n = normalize(sm[0]);
             if (n == null || seen.contains(n) || !isPageOnSite(n, site) || !underPrefix(n, prefix)) continue;
-            seen.add(n);
-            if (minDate != null && sm[1] != null) {
-                java.time.LocalDate d = Metadata.parse(sm[1]);
-                if (d != null && d.isBefore(minDate)) { tooOldSitemap++; continue; }
-            }
+            seen.add(n); // også gamle sider huskes som set, så de ikke hentes via links
+            if ("old".equals(sm[1])) continue;
             register(n);
             order.put(n, nextOrder++);
             pending.add(n);
         }
-        tooOldSitemap += sitemapTooOld;
+        tooOldSitemap = sitemapTooOld;
         if (tooOldSitemap > 0) l.onLog(tooOldSitemap + " sider i sitemap er ældre end grænsen og springes over");
 
         List<Fetched> done = new ArrayList<>();
@@ -749,7 +761,9 @@ public class Crawler {
     static boolean isVisitorArea(Element el) {
         String key = el.id() + " " + el.className() + " " + el.attr("itemtype");
         if (key.trim().isEmpty()) return false;
-        if (key.toLowerCase(Locale.ROOT).matches(".*(comments?-?(count|link|number)|no-?comments).*")) return false;
+        String lk = key.toLowerCase(Locale.ROOT);
+        if (Txt.containsAny(lk, "comment-count", "comments-count", "commentcount", "comment-link", "comments-link",
+                "comment-number", "comments-number", "no-comments", "nocomments")) return false;
         return VISITOR_AREA.matcher(key).matches();
     }
 
@@ -768,7 +782,7 @@ public class Crawler {
             if (!"pre".equals(type)) {
                 StringBuilder out = new StringBuilder();
                 for (String line : text.split("\n")) {
-                    String t = line.replaceAll("[\\s\\u00a0]+", " ").trim();
+                    String t = Txt.collapseSpaces(line);
                     if (!t.isEmpty()) {
                         if (out.length() > 0) out.append('\n');
                         out.append(t);
@@ -776,9 +790,12 @@ public class Crawler {
                 }
                 text = out.toString();
             } else {
-                text = text.replaceAll("^\\n+|\\n+$", "");
+                int a = 0, b = text.length();
+                while (a < b && text.charAt(a) == '\n') a++;
+                while (b > a && text.charAt(b - 1) == '\n') b--;
+                text = text.substring(a, b);
             }
-            text = text.replaceAll("^[\\s|]+|[\\s|]+$", "");
+            text = Txt.trimChars(text, "|");
             if (!text.isEmpty()) blocks.add(new Block(type, text, visitorDepth > 0));
         }
 
@@ -816,7 +833,7 @@ public class Crawler {
                 } else if (BLOCK_TAGS.contains(name)) {
                     flush();
                     String t;
-                    if (name.matches("h[1-6]|li|pre")) t = name;
+                    if (HEADING_LI_PRE.contains(name)) t = name;
                     else if ("li".equals(types.peek()) || "pre".equals(types.peek())) t = types.peek();
                     else t = "p";
                     types.push(t);

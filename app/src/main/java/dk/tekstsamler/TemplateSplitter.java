@@ -72,7 +72,7 @@ public class TemplateSplitter {
     }
 
     static String key(String text) {
-        return text.toLowerCase(Locale.ROOT).replaceAll("[\\s\\u00a0]+", " ").trim();
+        return Txt.collapseSpaces(text.toLowerCase(Locale.ROOT));
     }
 
     /** Linjer der står på flere end så mange sider, er menuer o.l. – også inde i indlægsområder. */
@@ -82,9 +82,7 @@ public class TemplateSplitter {
 
     /** Nøgle til at genkende gentagne linjer: korte linjer sammenlignes uden tal ("12 svar" = "345 svar"). */
     static String repeatKey(String key) {
-        int words = 0;
-        for (String t : key.split(" ")) if (t.matches(".*\\p{L}.*")) words++;
-        return words <= 8 ? key.replaceAll("\\d+([.,]\\d+)*", "#") : key;
+        return Txt.letterWords(key) <= 8 ? Txt.digitsToHash(key) : key;
     }
 
     /**

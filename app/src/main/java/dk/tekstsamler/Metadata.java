@@ -217,7 +217,8 @@ public final class Metadata {
 
     /** Ligner adressen en profil-/brugerside? */
     public static boolean isProfileUrl(String url) {
-        return url.toLowerCase(Locale.ROOT).matches(".*(/profile/|/profil/|/profiler/|/member/|/members/|/user/|/users/|/bruger/|/brugere/|memberlist\\.php|/u/).*");
+        return Txt.containsAny(url.toLowerCase(Locale.ROOT), "/profile/", "/profil/", "/profiler/", "/member/", "/members/",
+                "/user/", "/users/", "/bruger/", "/brugere/", "memberlist.php", "/u/");
     }
 
     // ================================================================ sidetype
@@ -227,10 +228,11 @@ public final class Metadata {
         String s = (p.url + " " + p.title).toLowerCase(Locale.ROOT);
         int visitor = 0, chars = 0;
         for (Crawler.Block b : p.blocks) { if (b.visitor) visitor++; chars += b.text.length(); }
-        boolean thread = visitor >= 1 || s.matches(".*(/topic/|/thread|/threads/|/t/|viewtopic|showthread|/traad|/tråd|/forum/.+/.+).*");
-        if (s.matches(".*(anmeld|review|erfaring).*")) return thread ? "Anmeldelse (forumtråd)" : "Anmeldelse";
-        if (s.matches(".*(annonce|/ad/|/ads/|classified|/listing).*")) return "Annonce";
-        if (s.matches(".*(/profile/|/profil|/member|/members/|/user/|/users/|/bruger).*")) return "Profil";
+        boolean thread = visitor >= 1 || Txt.containsAny(s, "/topic/", "/thread", "/t/", "viewtopic", "showthread", "/traad", "/tråd")
+                || (s.contains("/forum/") && s.indexOf('/', s.indexOf("/forum/") + 7) > 0);
+        if (Txt.containsAny(s, "anmeld", "review", "erfaring")) return thread ? "Anmeldelse (forumtråd)" : "Anmeldelse";
+        if (Txt.containsAny(s, "annonce", "/ad/", "/ads/", "classified", "/listing")) return "Annonce";
+        if (Txt.containsAny(s, "/profile/", "/profil", "/member", "/user/", "/users/", "/bruger")) return "Profil";
         if (thread) return "Forumtråd";
         if (chars < 400 && p.linkCount > 25) return "Oversigt/liste";
         return "Side";
@@ -285,7 +287,8 @@ public final class Metadata {
                 + "a[href*=/member/], a[href*=/user/], a[href*=/users/], a[href*=/u/], a[href*=memberlist.php], blockquote cite")) {
             String n = e.hasAttr("data-author") ? e.attr("data-author") : e.text();
             n = n.trim();
-            if (n.length() >= 2 && n.length() <= 40 && !n.contains("\n") && n.split("\\s+").length <= 4) names.add(n);
+            n = Txt.collapseSpaces(n);
+            if (n.length() >= 2 && n.length() <= 40 && Txt.letterWords(n) <= 4) names.add(n);
         }
         return names;
     }
@@ -306,7 +309,7 @@ public final class Metadata {
         if (authors != null) {
             for (String a : authors) {
                 if (a.length() < 2) continue;
-                t = t.replaceAll("(?i)(?<![\\p{L}\\d_])" + Pattern.quote(a) + "(?![\\p{L}\\d_])", "[navn]");
+                t = Txt.replaceWord(t, a, "[navn]");
             }
         }
         t = WROTE.matcher(t).replaceAll("$1[navn] $3:");

@@ -77,7 +77,7 @@ public final class CrawlState {
         if (siteCount > 1) sb.append(sitesDone).append(" af ").append(siteCount).append(" websites færdige");
         for (Map.Entry<String, Integer> e : ACTIVE.entrySet()) {
             if (sb.length() > 0) sb.append('\n');
-            sb.append(e.getKey().replaceFirst("^https?://", "")).append(": ").append(e.getValue()).append(" sider");
+            sb.append(e.getKey()).append(": ").append(e.getValue()).append(" sider");
         }
         return sb.toString();
     }
