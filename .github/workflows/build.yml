@@ -42,3 +42,45 @@ jobs:
           body: Nyeste build af Tekstsamler. Hent Tekstsamler.apk og installér den på telefonen.
           files: Tekstsamler.apk
           make_latest: true
+
+  emulator-test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tekstsamler-apk
+
+      - name: Slå KVM til
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Test i Android 15-emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash .github/emulator-test.sh
+
+      - name: Pak testresultat
+        if: always()
+        run: cd test-resultat && zip -r ../test-resultat.zip . || true
+
+      - name: Udgiv testresultat
+        if: always()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test-resultat
+          name: Testresultat (emulator)
+          body: Log og evt. fejlrapport fra seneste automatiske test i Android-emulator.
+          files: test-resultat.zip
+          make_latest: false
+          prerelease: true

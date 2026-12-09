@@ -27,6 +27,7 @@ public final class CrawlState {
     private static final int MAX_LOG = 300;
 
     public static synchronized void log(String line) {
+        android.util.Log.i("Tekstsamler", line);
         LOG.addLast(line);
         while (LOG.size() > MAX_LOG) LOG.removeFirst();
     }

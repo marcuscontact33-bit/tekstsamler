@@ -39,7 +39,8 @@ public class MainActivity extends Activity {
 
     private EditText urlField, nameField, maxField, delayField, threadsField, sitesField, sectionField;
     private CheckBox keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath;
-    private Button addButton, startButton, openButton, shareButton;
+    private Button addButton, startButton, openButton, shareButton, crashButton;
+    private String crashReport;
     private LinearLayout sitesList;
     private TextView sitesHeader, statusText, logText;
     private ProgressBar progress;
@@ -67,6 +68,8 @@ public class MainActivity extends Activity {
         setContentView(buildUi());
         rebuildSites();
         handleShare(getIntent());
+        showCrashReport();
+        autostart(getIntent());
 
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
@@ -89,6 +92,41 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Website tilføjet", Toast.LENGTH_SHORT).show();
         }
         intent.setAction(Intent.ACTION_MAIN); // undgå at tilføje igen ved skærmrotation
+    }
+
+    /** Hvis appen lukkede pga. en fejl sidst, vises rapporten, så den kan deles. */
+    private void showCrashReport() {
+        if (CrawlState.running) return;
+        crashReport = App.readCrash(this);
+        if (crashReport == null) return;
+        CrawlState.status = "Appen lukkede sidst pga. en fejl. Tryk \"Del fejlrapport\" og send den, så den kan blive rettet.";
+        CrawlState.log(crashReport);
+        crashButton.setVisibility(View.VISIBLE);
+    }
+
+    private void shareCrash() {
+        if (crashReport == null) return;
+        Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "Tekstsamler fejlrapport")
+                .putExtra(Intent.EXTRA_TEXT, crashReport);
+        startActivity(Intent.createChooser(i, "Del fejlrapport"));
+        App.clearCrash(this);
+        crashReport = null;
+        crashButton.setVisibility(View.GONE);
+    }
+
+    /** Til automatisk test: adb shell am start -n dk.tekstsamler/.MainActivity --es autostart "url1,url2" --ei automax 200 */
+    private void autostart(Intent intent) {
+        if (intent == null || CrawlState.running) return;
+        String auto = intent.getStringExtra("autostart");
+        if (auto == null) return;
+        sites.clear();
+        addSite(auto);
+        int m = intent.getIntExtra("automax", 0);
+        if (m > 0) maxField.setText(String.valueOf(m));
+        nameField.setText("autotest");
+        intent.removeExtra("autostart");
+        startOrStop();
     }
 
     @Override protected void onResume() { super.onResume(); handler.post(ticker); }
@@ -205,6 +243,7 @@ public class MainActivity extends Activity {
                 .putBoolean("splitTemplate", splitTemplate.isChecked()).apply();
 
         CrawlState.reset(max, sites.size());
+        if (crashReport != null) { App.clearCrash(this); crashReport = null; crashButton.setVisibility(View.GONE); }
         lastLog = "";
         Intent i = new Intent(this, CrawlService.class)
                 .putStringArrayListExtra(CrawlService.EXTRA_URLS, new ArrayList<>(sites))
@@ -456,6 +495,12 @@ public class MainActivity extends Activity {
         resultRow.addView(openButton, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2));
         resultRow.addView(shareButton, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         root.addView(resultRow);
+
+        crashButton = new Button(this);
+        crashButton.setText("Del fejlrapport");
+        crashButton.setVisibility(View.GONE);
+        crashButton.setOnClickListener(v -> shareCrash());
+        root.addView(crashButton);
 
         logText = new TextView(this);
         logText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
