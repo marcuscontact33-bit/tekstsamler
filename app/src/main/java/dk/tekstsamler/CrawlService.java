@@ -146,13 +146,15 @@ public class CrawlService extends Service {
         // Så efterlades der aldrig en halvfærdig fil i Overførsler, hvis appen bliver lukket undervejs.
         java.io.File tmp = new java.io.File(getFilesDir(), "igang.zip");
         App.runStarted(this);
+        startMemoryLog();
         try {
             try (OutputStream os = new java.io.FileOutputStream(tmp);
                  ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(os))) {
                 job = new Job(o, zip, urls.size());
 
                 // Flere websites på én gang
-                ExecutorService sitePool = Executors.newFixedThreadPool(Math.max(1, Math.min(o.parallelSites, urls.size())));
+                ExecutorService sitePool = Executors.newFixedThreadPool(Math.max(1, Math.min(o.parallelSites, urls.size())),
+                        Crawler.bigStackThreads("website"));
                 List<Future<?>> futures = new ArrayList<>();
                 for (int s = 0; s < urls.size(); s++) {
                     final int idx = s;
@@ -426,6 +428,22 @@ public class CrawlService extends Service {
             sb.append(list.get(i).word).append(" (").append(list.get(i).count).append(')');
         }
         return sb.toString();
+    }
+
+    /** Skriver hukommelsesforbruget i loggen hvert 20. sekund, så en fejlrapport viser om hukommelsen var ved at slippe op. */
+    private void startMemoryLog() {
+        Thread t = new Thread(() -> {
+            while (CrawlState.running) {
+                Runtime rt = Runtime.getRuntime();
+                long java = (rt.totalMemory() - rt.freeMemory()) / 1048576;
+                long nat = android.os.Debug.getNativeHeapAllocatedSize() / 1048576;
+                CrawlState.log("Hukommelse: " + java + " MB Java (højst " + rt.maxMemory() / 1048576 + "), " + nat + " MB native, "
+                        + CrawlState.totalPages() + " sider");
+                try { Thread.sleep(20000); } catch (InterruptedException e) { return; }
+            }
+        }, "hukommelse");
+        t.setDaemon(true);
+        t.start();
     }
 
     private Crawler.Listener listener(String label) {

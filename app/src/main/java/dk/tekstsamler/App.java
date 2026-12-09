@@ -134,6 +134,11 @@ public class App extends Application {
                   .append(", hukommelse ").append(i.getPss() / 1024).append(" MB)");
                 if (i.getDescription() != null) sb.append(" – ").append(i.getDescription());
                 sb.append('\n');
+                if (r == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE || r == android.app.ApplicationExitInfo.REASON_ANR
+                        || r == android.app.ApplicationExitInfo.REASON_SIGNALED) {
+                    String trace = traceSummary(i);
+                    if (!trace.isEmpty()) sb.append("  Spor:\n").append(trace);
+                }
             }
         } catch (Throwable e) {
             sb.append("(Kunne ikke læse Androids årsag: ").append(e).append(")\n");
@@ -149,6 +154,34 @@ public class App extends Application {
         //noinspection ResultOfMethodCallIgnored
         marker.delete();
         return sb.toString();
+    }
+
+    /** Læsbare linjer fra Androids nedbrudsspor (tombstone/ANR): biblioteker, funktioner, årsag. */
+    private static String traceSummary(android.app.ApplicationExitInfo info) {
+        try (java.io.InputStream in = info.getTraceInputStream()) {
+            if (in == null) return "";
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0 && total < 2_000_000) { bo.write(buf, 0, n); total += n; }
+            byte[] data = bo.toByteArray();
+            StringBuilder out = new StringBuilder();
+            java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+            StringBuilder cur = new StringBuilder();
+            for (int k = 0; k <= data.length; k++) {
+                int c = k < data.length ? data[k] & 0xff : 0;
+                if (c >= 32 && c < 127) { cur.append((char) c); continue; }
+                String s = cur.toString().trim();
+                cur.setLength(0);
+                if (s.length() < 6 || s.length() > 300) continue;
+                if (s.matches(".*(\\.so|::|Abort|abort|signal|SIG|Cause|fault|java\\.|dk\\.tekstsamler|art_|libicu|icu|regex|libz|ssl|crypto|stack|overflow|OutOfMemory|alloc|JNI|at ).*")) seen.add(s);
+                if (seen.size() >= 70) break;
+            }
+            for (String s : seen) out.append("    ").append(s).append('\n');
+            return out.toString();
+        } catch (Throwable e) {
+            return "    (kunne ikke læse spor: " + e + ")\n";
+        }
     }
 
     /** Fjerner halvfærdige filer i Overførsler fra tidligere versioner, der blev lukket undervejs. */

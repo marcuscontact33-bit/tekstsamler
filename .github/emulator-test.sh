@@ -5,7 +5,7 @@ mkdir -p test-resultat
 adb install -r Tekstsamler.apk
 adb shell pm grant dk.tekstsamler android.permission.POST_NOTIFICATIONS || true
 adb logcat -c
-adb shell am start -n dk.tekstsamler/.MainActivity --es autostart "https://books.toscrape.com/,https://quotes.toscrape.com/,https://www.dr.dk/,https://www.ottoentreprise.dk/" --ei automax 20000
+adb shell am start -n dk.tekstsamler/.MainActivity --es autostart "https://annoncelight.dk/,https://www.eroguide.dk/forum/,https://escortguide.dk/,https://nympho.dk/" --ei automax 20000
 for i in $(seq 1 36); do
   sleep 10
   echo "--- $((i*10)) s" >> test-resultat/hukommelse.txt

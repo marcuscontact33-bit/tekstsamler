@@ -246,6 +246,8 @@ public final class Metadata {
     private static final Pattern QUOTE = Pattern.compile("(?i)(citat fra|citér|quote from|quoting|på vegne af)\\s+([\\p{L}\\d_.-]{2,30})");
     private static final Pattern SIGN = Pattern.compile("(?i)(mvh|hilsen|kh|vh|kram)\\.?,?\\s+([\\p{Lu}][\\p{L}-]{1,20})");
 
+    private static final Pattern NAME_TOKEN = Pattern.compile("(?<![\\p{L}\\[])([\\p{Lu}][\\p{L}]+)(?![\\p{L}])");
+
     /** Almindelige fornavne (danske og nogle udenlandske). Ord der også er almindelige danske ord er udeladt. */
     private static final Set<String> FIRST_NAMES = set(
             "Anna", "Anne", "Annette", "Anja", "Agnes", "Alberte", "Alma", "Amalie", "Andrea", "Astrid", "Asta", "Benedikte", "Bente", "Berit",
@@ -264,7 +266,16 @@ public final class Metadata {
             "Ulrik", "Viktor", "William",
             // udenlandske navne der ofte ses i anmeldelser
             "Nok", "Ploy", "Lek", "Noi", "Nong", "Pim", "Fon", "Nan", "Ning", "Jenny", "Lily", "Angel", "Kitty", "Lucy", "Mimi", "Natalia",
-            "Olga", "Svetlana", "Elena", "Irina", "Katja", "Anastasia", "Ana", "Bianca", "Monica", "Sabrina", "Vanessa", "Jessica");
+            "Olga", "Svetlana", "Elena", "Irina", "Katja", "Anastasia", "Ana", "Bianca", "Monica", "Sabrina", "Vanessa", "Jessica",
+            "Lorena", "Claudia", "Lizbeth", "Melinda", "Emily", "Stella", "Bella", "Luna", "Nicole", "Sandra", "Jasmine", "Lola", "Lana",
+            "Sophia", "Valentina", "Gabriela", "Daniela", "Paula", "Carla", "Alexa", "Alice", "Amanda", "Barbara", "Diana", "Kate", "Kira",
+            "Lara", "Lina", "Maya", "Megan", "Rita", "Rosa", "Sasha", "Vera", "Yasmin", "Zara", "Monika", "Mila", "Jade", "Ruby",
+            "Scarlett", "Chloe", "Julia", "Lucia", "Marta", "Natasha", "Nikki", "Penny", "Roxy", "Sally", "Tanya", "Tiffany", "Vicky",
+            "Wendy", "Ashley", "Brenda", "Candy", "Carmen", "Cindy", "Crystal", "Erika", "Esther", "Fiona", "Gina", "Isabel", "Jenna",
+            "Jessie", "Joanna", "Karla", "Kelly", "Leila", "Lena", "Leona", "Mandy", "Marina", "Melanie", "Mira", "Naomi", "Natalie",
+            "Patricia", "Rebecca", "Sabina", "Samantha", "Selena", "Silvia", "Sonia", "Stephanie", "Tamara", "Teresa", "Valeria",
+            "Veronica", "Viktoria", "Yolanda", "Zoe", "Malu", "Elyda", "Katty", "Alina", "Adriana", "Bruna", "Fernanda", "Juliana",
+            "Larissa", "Leticia", "Mariana", "Priscila", "Raquel", "Thais", "Yuki", "Mei", "Linh", "Lan", "Hoa", "Anh", "Ngoc");
 
     /** Brugernavne fra sidens opmærkning (forfatterfelter, profillinks). Kaldes før menuer fjernes. */
     public static Set<String> findAuthors(Document doc) {
@@ -301,9 +312,14 @@ public final class Metadata {
         t = WROTE.matcher(t).replaceAll("$1[navn] $3:");
         t = QUOTE.matcher(t).replaceAll("$1 [navn]");
         t = SIGN.matcher(t).replaceAll("$1 [navn]");
-        Matcher nm = Pattern.compile("(?<![\\p{L}\\[])([\\p{Lu}][\\p{Ll}]+)(?![\\p{L}])").matcher(t);
+        // Fornavne med stort begyndelsesbogstav eller kun store bogstaver ("Mette", "METTE")
+        Matcher nm = NAME_TOKEN.matcher(t);
         sb = new StringBuffer();
-        while (nm.find()) nm.appendReplacement(sb, FIRST_NAMES.contains(nm.group(1)) ? "[navn]" : Matcher.quoteReplacement(nm.group(1)));
+        while (nm.find()) {
+            String w = nm.group(1);
+            String cap = w.substring(0, 1) + w.substring(1).toLowerCase(Locale.ROOT);
+            nm.appendReplacement(sb, FIRST_NAMES.contains(cap) ? "[navn]" : Matcher.quoteReplacement(w));
+        }
         nm.appendTail(sb);
         return sb.toString();
     }

@@ -137,6 +137,7 @@ public class DocxWriter {
         w.flush();
         zip.closeEntry();
         zip.finish();
+        zip.close(); // frigiver komprimeringens hukommelse (native) med det samme
         zip.flush();
     }
 

@@ -103,6 +103,16 @@ public class Crawler {
             "p", "pre", "section", "summary", "table", "tbody", "thead", "tfoot", "tr", "ul", "caption",
             "nav", "header", "footer", "aside"));
 
+    /** Tråde med stor stak (16 MB): indviklede sider kan ellers løbe tør for stak inde i systemkode og få appen til at gå ned. */
+    public static java.util.concurrent.ThreadFactory bigStackThreads(String name) {
+        final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+        return r -> {
+            Thread t = new Thread(null, r, name + "-" + n.incrementAndGet(), 16L * 1024 * 1024);
+            t.setDaemon(true);
+            return t;
+        };
+    }
+
     private final int maxPages;
     private final long delayMs;
     private final boolean keepMenus;
@@ -337,17 +347,20 @@ public class Crawler {
                 .followRedirects(true)
                 .ignoreHttpErrors(true)
                 .ignoreContentType(anyType)
-                .maxBodySize(15 * 1024 * 1024)
+                .maxBodySize(anyType ? 60 * 1024 * 1024 : 5 * 1024 * 1024)
                 .execute();
     }
 
     private static final Pattern SM_URL = Pattern.compile("(?s)<(?:url|sitemap)>(.*?)</(?:url|sitemap)>");
     private static final Pattern SM_LOC = Pattern.compile("(?s)<loc>\\s*(.*?)\\s*</loc>");
     private static final Pattern SM_MOD = Pattern.compile("(?s)<lastmod>\\s*(.*?)\\s*</lastmod>");
-    private static final int MAX_SITEMAP_FILES = 150, MAX_SITEMAP_URLS = 400000;
+    private static final int MAX_SITEMAP_FILES = 100, MAX_SITEMAP_URLS = 100000;
 
     /** Adresser fra sitemap.xml (inkl. sitemap-index) med deres ændringsdato, hvis den står der. */
+    private int sitemapTooOld;
+
     private List<String[]> sitemapUrls(String startUrl, Robots robots, Listener l) {
+        sitemapTooOld = 0;
         Deque<String> queue = new ArrayDeque<>(robots.sitemaps);
         queue.add(URI.create(startUrl).resolve("/sitemap.xml").toString());
         Set<String> seen = new HashSet<>();
@@ -367,9 +380,14 @@ public class Crawler {
                     String u = org.jsoup.parser.Parser.unescapeEntities(loc.group(1), false);
                     if (index) { queue.add(u); continue; }
                     Matcher mod = SM_MOD.matcher(m.group(1));
-                    urls.add(new String[]{u, mod.find() ? mod.group(1) : null});
+                    if (minDate != null && mod.find()) {
+                        java.time.LocalDate d = Metadata.parse(mod.group(1));
+                        if (d != null && d.isBefore(minDate)) { sitemapTooOld++; continue; } // for gammel – gemmes ikke
+                    }
+                    urls.add(new String[]{u, null});
                     if (urls.size() >= MAX_SITEMAP_URLS) break;
                 }
+                xml = null;
             } catch (Throwable ignored) {
             }
         }
@@ -561,6 +579,7 @@ public class Crawler {
             order.put(n, nextOrder++);
             pending.add(n);
         }
+        tooOldSitemap += sitemapTooOld;
         if (tooOldSitemap > 0) l.onLog(tooOldSitemap + " sider i sitemap er ældre end grænsen og springes over");
 
         List<Fetched> done = new ArrayList<>();
@@ -573,7 +592,7 @@ public class Crawler {
         int tooOld = tooOldSitemap, listings = 0, undated = 0, fetches = 0;
         // Højst så mange hentninger i alt, så et site med mest gamle sider ikke henter i det uendelige
         int maxFetches = maxPages * (minDate != null ? 5 : 3) + 200;
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        ExecutorService pool = Executors.newFixedThreadPool(threads, bigStackThreads("hent"));
         ExecutorCompletionService<Fetched> ecs = new ExecutorCompletionService<>(pool);
         int inFlight = 0;
         try {
