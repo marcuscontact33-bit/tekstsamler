@@ -20,6 +20,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorCompletionService;
@@ -47,9 +49,18 @@ public class Crawler {
     public static class Page {
         public final String url, title, section;
         public final List<Block> blocks;
+        /** Sidens dato (yyyy-mm-dd) eller null, by, sprog og sidetype. */
+        public String date, city, lang, type;
+        public int linkCount;
         public Page(String url, String title, List<Block> blocks) { this(url, title, blocks, ""); }
         public Page(String url, String title, List<Block> blocks, String section) {
             this.url = url; this.title = title; this.blocks = blocks; this.section = section;
+        }
+        /** Kopi med andre tekstblokke, men samme oplysninger om siden. */
+        public Page withBlocks(List<Block> newBlocks) {
+            Page p = new Page(url, title, newBlocks, section);
+            p.date = date; p.city = city; p.lang = lang; p.type = type; p.linkCount = linkCount;
+            return p;
         }
     }
 
@@ -67,6 +78,8 @@ public class Crawler {
         public final Map<String, int[]> sections;
         /** Sti appen holdt sig under, eller null for hele sitet. */
         public final String pathPrefix;
+        /** Sider der blev hentet men ikke kom med: for gamle, oversigtssider (kun links), uden dato. */
+        public int tooOld, listings, undated;
         Result(String startUrl, List<Page> pages, int notFetched, Map<String, int[]> sections, String pathPrefix) {
             this.startUrl = startUrl; this.pages = pages; this.notFetched = notFetched;
             this.sections = sections; this.pathPrefix = pathPrefix;
@@ -79,7 +92,8 @@ public class Crawler {
             "pptx", "css", "js", "json", "xml", "rss", "woff", "woff2", "ttf", "eot", "exe", "dmg", "apk"));
 
     private static final String REMOVE_ALWAYS =
-            "script, style, noscript, template, svg, canvas, iframe, object, embed, button, select, input, textarea, form";
+            "script, style, noscript, template, svg, canvas, iframe, object, embed, button, select, input, textarea, option";
+    // NB: <form> fjernes IKKE – mange forumsystemer (Invision, vBulletin …) lægger selve indlæggene inde i en formular
     private static final String MENUS = "nav, header, footer, aside";
     private static final String HIDDEN = "[hidden], [aria-hidden=true], [style*=display:none], [style*=display: none], [id*=cookie], [class*=cookie]";
 
@@ -96,6 +110,16 @@ public class Crawler {
     private final int timeoutMs = 20000;
     private int sectionCap = 0;            // 0 = ingen grænse pr. afsnit
     private boolean onlyUnderPath = false;
+    private java.time.LocalDate minDate = null; // kun sider fra denne dato og frem (null = alle)
+    private boolean anonymize = false;
+    private boolean skipListings = true;
+    private final java.util.Random random = new java.util.Random(42);
+
+    /** Kun sider fra de seneste så mange måneder (0 = alle). */
+    public Crawler monthsBack(int months) { this.minDate = months > 0 ? java.time.LocalDate.now().minusMonths(months) : null; return this; }
+
+    /** Fjern telefonnumre, mails, links og navne fra teksten, før den gemmes. */
+    public Crawler anonymize(boolean on) { this.anonymize = on; return this; }
     private static final int MAX_QUEUE = 300000;
 
     /** Højst så mange sider fra hvert afsnit af sitet (0 = ingen grænse). */
@@ -317,23 +341,36 @@ public class Crawler {
                 .execute();
     }
 
-    private List<String> sitemapUrls(String startUrl, Robots robots, Listener l) {
+    private static final Pattern SM_URL = Pattern.compile("(?s)<(?:url|sitemap)>(.*?)</(?:url|sitemap)>");
+    private static final Pattern SM_LOC = Pattern.compile("(?s)<loc>\\s*(.*?)\\s*</loc>");
+    private static final Pattern SM_MOD = Pattern.compile("(?s)<lastmod>\\s*(.*?)\\s*</lastmod>");
+    private static final int MAX_SITEMAP_FILES = 150, MAX_SITEMAP_URLS = 400000;
+
+    /** Adresser fra sitemap.xml (inkl. sitemap-index) med deres ændringsdato, hvis den står der. */
+    private List<String[]> sitemapUrls(String startUrl, Robots robots, Listener l) {
         Deque<String> queue = new ArrayDeque<>(robots.sitemaps);
         queue.add(URI.create(startUrl).resolve("/sitemap.xml").toString());
         Set<String> seen = new HashSet<>();
-        List<String> urls = new ArrayList<>();
-        while (!queue.isEmpty() && seen.size() < 50 && !l.isCancelled()) {
+        List<String[]> urls = new ArrayList<>();
+        while (!queue.isEmpty() && seen.size() < MAX_SITEMAP_FILES && urls.size() < MAX_SITEMAP_URLS && !l.isCancelled()) {
             String sm = queue.poll();
             if (!seen.add(sm)) continue;
             try {
                 Connection.Response r = get(sm, true);
                 if (r.statusCode() != 200) continue;
-                Document x = Jsoup.parse(r.body(), sm, Parser.xmlParser());
-                boolean index = !x.getElementsByTag("sitemapindex").isEmpty();
-                for (Element loc : x.getElementsByTag("loc")) {
-                    if (index) queue.add(loc.text().trim()); else urls.add(loc.text().trim());
+                String xml = r.body();
+                boolean index = xml.contains("<sitemapindex");
+                Matcher m = SM_URL.matcher(xml);
+                while (m.find()) {
+                    Matcher loc = SM_LOC.matcher(m.group(1));
+                    if (!loc.find()) continue;
+                    String u = org.jsoup.parser.Parser.unescapeEntities(loc.group(1), false);
+                    if (index) { queue.add(u); continue; }
+                    Matcher mod = SM_MOD.matcher(m.group(1));
+                    urls.add(new String[]{u, mod.find() ? mod.group(1) : null});
+                    if (urls.size() >= MAX_SITEMAP_URLS) break;
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
         if (!urls.isEmpty()) l.onLog("Sitemap: " + urls.size() + " adresser fundet");
@@ -345,7 +382,9 @@ public class Crawler {
         final String url;
         final long order;          // rækkefølge siden blev fundet i
         String skip;               // besked hvis siden springes over
-        String finalUrl, title;
+        String finalUrl, title, city, lang, crumb;
+        java.time.LocalDate date;
+        boolean tooOld, listing, profile;
         List<Block> blocks;
         List<String> links;
         final String section;
@@ -393,9 +432,25 @@ public class Crawler {
                 if (n != null && isPageOnSite(n, site) && underPrefix(n, prefix)) links.add(n);
             }
             f.finalUrl = finalUrl;
-            f.title = title;
             f.links = links;
-            f.blocks = extract(doc, keepMenus);
+            f.date = Metadata.findDate(doc);                       // før scripts fjernes (JSON-LD)
+            f.crumb = Metadata.findCrumb(doc, doc.selectFirst("h1") != null ? doc.selectFirst("h1").text() : title);
+            f.profile = Metadata.isProfileUrl(finalUrl);
+            Set<String> authors = anonymize ? Metadata.findAuthors(doc) : null; // før menuer fjernes
+            List<Block> blocks = extract(doc, keepMenus);
+            f.city = Metadata.findCity(title, blocks);
+            f.lang = Metadata.findLanguage(blocks);
+            if (anonymize) {
+                blocks = Metadata.scrub(blocks, authors);
+                title = Metadata.scrub(title, authors);
+                if (f.crumb != null) f.crumb = Metadata.scrub(f.crumb, authors);
+            }
+            f.title = title;
+            f.blocks = blocks;
+            f.tooOld = minDate != null && f.date != null && f.date.isBefore(minDate);
+            int chars = 0;
+            for (Block b : blocks) chars += b.text.length();
+            f.listing = links.size() >= 20 && chars < links.size() * 80; // mest links, lidt tekst
         } catch (Throwable e) {
             f.skip = "Fejl: " + url + " (" + e.getMessage() + ")";
         } finally {
@@ -404,6 +459,58 @@ public class Crawler {
             }
         }
         return f;
+    }
+
+    /**
+     * Adresser der venter på at blive hentet, delt op efter afsnit. Der hentes på skift fra hvert afsnit
+     * (lige mange fra hver del af sitet), og inden for et afsnit vælges tilfældigt (et jævnt udsnit).
+     */
+    private class Pending {
+        final Map<String, List<String>> bySection = new HashMap<>();
+        final List<String> order = new ArrayList<>();
+        int next = 0, size = 0;
+
+        void add(String url) {
+            String sec = sectionOf(url);
+            List<String> list = bySection.get(sec);
+            if (list == null) { list = new ArrayList<>(); bySection.put(sec, list); order.add(sec); }
+            list.add(url);
+            size++;
+        }
+
+        /** Næste adresse fra næste afsnit der ikke er fyldt op, eller null. */
+        String poll(Map<String, Integer> taken) {
+            for (int i = 0; i < order.size(); i++) {
+                String sec = order.get((next + i) % order.size());
+                List<String> list = bySection.get(sec);
+                if (list.isEmpty()) continue;
+                if (sectionCap > 0 && taken.getOrDefault(sec, 0) >= capFor(sec)) continue;
+                next = (next + i + 1) % order.size();
+                int idx = random.nextInt(list.size());
+                String url = list.get(idx);
+                list.set(idx, list.get(list.size() - 1));
+                list.remove(list.size() - 1);
+                size--;
+                return url;
+            }
+            return null;
+        }
+
+        /** Adresser der aldrig blev hentet, fordi deres afsnit var fyldt op. */
+        void countSkipped(Map<String, int[]> sections) {
+            for (Map.Entry<String, List<String>> e : bySection.entrySet()) {
+                if (!e.getValue().isEmpty()) sections.computeIfAbsent(e.getKey(), k -> new int[2])[1] += e.getValue().size();
+            }
+        }
+    }
+
+    /** Brødkrumme-dele set i hvert adresse-afsnit (fx /topic/ → {Anmeldelser København, Anmeldelser Jylland}). */
+    private final Map<String, Set<String>> partsInSection = new HashMap<>();
+
+    /** Grænsen for et adresse-afsnit: grænsen pr. del gange antal dele, der er set i det. */
+    private int capFor(String urlSection) {
+        Set<String> parts = partsInSection.get(urlSection);
+        return sectionCap * Math.max(1, parts == null ? 1 : parts.size());
     }
 
     public Result crawl(String startUrl, Listener l) throws Exception {
@@ -420,6 +527,7 @@ public class Crawler {
         final String site = siteKey(startUrl);
         final String prefix = onlyUnderPath ? pathPrefixOf(startUrl) : null;
         if (prefix != null) l.onLog("Henter kun sider under " + prefix + "/");
+        if (minDate != null) l.onLog("Kun sider fra " + minDate + " og frem");
 
         Robots robots;
         try {
@@ -429,52 +537,61 @@ public class Crawler {
             robots = Robots.parse(null);
         }
 
-        Deque<String> queue = new ArrayDeque<>();
+        Pending pending = new Pending();
         Set<String> seen = new HashSet<>();
         Map<String, Long> order = new HashMap<>();
         long nextOrder = 0;
+        int tooOldSitemap = 0;
         String n0 = normalize(startUrl);
-        queue.add(n0);
         seen.add(n0);
         order.put(n0, nextOrder++);
         register(n0);
-        // Sider fra sitemap hentes til sidst, så rækkefølgen følger sitets egne links
-        Deque<String> sitemap = new ArrayDeque<>(sitemapUrls(startUrl, robots, l));
+        pending.add(n0);
+        // Sitemap giver et overblik over hele sitet, så udsnittet kan blive jævnt fra starten.
+        // Sider der ifølge sitemap er ældre end grænsen springes over.
+        for (String[] sm : sitemapUrls(startUrl, robots, l)) {
+            String n = normalize(sm[0]);
+            if (n == null || seen.contains(n) || !isPageOnSite(n, site) || !underPrefix(n, prefix)) continue;
+            seen.add(n);
+            if (minDate != null && sm[1] != null) {
+                java.time.LocalDate d = Metadata.parse(sm[1]);
+                if (d != null && d.isBefore(minDate)) { tooOldSitemap++; continue; }
+            }
+            register(n);
+            order.put(n, nextOrder++);
+            pending.add(n);
+        }
+        if (tooOldSitemap > 0) l.onLog(tooOldSitemap + " sider i sitemap er ældre end grænsen og springes over");
 
         List<Fetched> done = new ArrayList<>();
         Map<String, Integer> taken = new HashMap<>();            // afsnit → sider hentet eller i gang
+        Map<String, Integer> partTaken = new HashMap<>();        // brødkrumme-del → sider gemt
+        Map<String, Integer> partSkipped = new HashMap<>();
+        int profiles = 0;
         Map<String, int[]> sections = new java.util.LinkedHashMap<>(); // afsnit → {-, sprunget over}
         Set<String> fingerprints = new HashSet<>();
+        int tooOld = tooOldSitemap, listings = 0, undated = 0, fetches = 0;
+        // Højst så mange hentninger i alt, så et site med mest gamle sider ikke henter i det uendelige
+        int maxFetches = maxPages * (minDate != null ? 5 : 3) + 200;
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         ExecutorCompletionService<Fetched> ecs = new ExecutorCompletionService<>(pool);
         int inFlight = 0;
         try {
             while (!l.isCancelled()) {
-                // Fyld arbejdstrådene op med nye sider
-                while (inFlight < threads && done.size() + inFlight < maxPages) {
-                    if (queue.isEmpty()) {
-                        if (sitemap.isEmpty() || inFlight > 0) break; // vent på links fra igangværende sider først
-                        String n = normalize(sitemap.poll());
-                        if (n != null && !seen.contains(n) && isPageOnSite(n, site) && underPrefix(n, prefix)) {
-                            seen.add(n);
-                            register(n);
-                            if (sectionFull(n, taken, sections)) continue;
-                            order.put(n, nextOrder++);
-                            queue.add(n);
-                        }
-                        continue;
-                    }
-                    String url = queue.poll();
+                // Fyld arbejdstrådene op med nye sider – på skift fra hvert afsnit
+                while (inFlight < threads && done.size() + inFlight < maxPages && fetches < maxFetches) {
+                    String url = pending.poll(taken);
+                    if (url == null) break;
                     if (!robots.allowed(url)) {
                         l.onLog("Spring over (robots.txt): " + url);
                         continue;
                     }
-                    if (sectionFull(url, taken, sections)) continue;
-                    final long ord = order.get(url);
+                    final long ord = order.getOrDefault(url, nextOrder++);
                     final String sec = sectionOf(url);
                     taken.merge(sec, 1, Integer::sum);
                     ecs.submit(() -> fetch(url, ord, sec, site, prefix));
                     inFlight++;
+                    fetches++;
                 }
                 if (inFlight == 0) break; // intet mere at hente (eller grænsen er nået)
 
@@ -492,42 +609,87 @@ public class Crawler {
                     if (!seen.contains(n)) {
                         seen.add(n);
                         register(n);
-                        if (sectionFull(n, taken, sections)) continue;
-                        if (queue.size() >= MAX_QUEUE) continue;
+                        if (pending.size >= MAX_QUEUE) continue;
                         order.put(n, nextOrder++);
-                        queue.add(n);
+                        pending.add(n);
                     }
                 }
-                if (!fingerprints.add(fingerprint(f.blocks)) || done.size() >= maxPages) {
-                    taken.merge(f.section, -1, Integer::sum);
-                    continue; // samme indhold under en anden adresse
+                // Oversigtssider (mest links) og for gamle sider bruges kun til at finde andre sider
+                boolean drop = false;
+                String part = f.crumb != null ? "»" + f.crumb : null;
+                if (part != null) partsInSection.computeIfAbsent(f.section, k -> new HashSet<>()).add(part);
+                if (f.listing && skipListings) { listings++; drop = true; }
+                else if (f.profile && anonymize) { profiles++; drop = true; } // profilsider er personoplysninger
+                else if (f.tooOld) { tooOld++; drop = true; }
+                else if (sectionCap > 0 && part != null && partTaken.getOrDefault(part, 0) >= sectionCap) {
+                    partSkipped.merge(part, 1, Integer::sum); drop = true;           // denne del af sitet er fyldt op
                 }
+                else if (!fingerprints.add(fingerprint(f.blocks)) || done.size() >= maxPages) drop = true;
+                if (!drop && part != null) partTaken.merge(part, 1, Integer::sum);
+                if (drop) {
+                    taken.merge(f.section, -1, Integer::sum);
+                    continue;
+                }
+                if (f.date == null) undated++;
                 done.add(f);
-                l.onPage(done.size(), new Page(f.finalUrl, f.title, f.blocks, f.section));
+                Page p = new Page(f.finalUrl, f.title, f.blocks, f.section);
+                l.onPage(done.size(), p);
             }
         } finally {
             pool.shutdownNow();
         }
+        pending.countSkipped(sections);
 
-        // Sorter siderne i den rækkefølge de blev fundet, så dokumentet følger sitets opbygning
-        done.sort((a, b) -> Long.compare(a.order, b.order));
-        List<Page> pages = new ArrayList<>(done.size());
         // Endelige afsnit (nu hvor vi ved, hvilke mapper der har mange undermapper)
         Map<String, int[]> finalSections = new java.util.LinkedHashMap<>();
-        for (Fetched f : done) {
-            String sec = finalSection(f.section);
-            finalSections.computeIfAbsent(sec, k -> new int[2])[0]++;
-            pages.add(new Page(f.finalUrl, f.title, f.blocks, sec));
-        }
+        for (Fetched f : done) finalSections.computeIfAbsent(groupOf(f), k -> new int[2]);
+        for (Map.Entry<String, Integer> e : partSkipped.entrySet()) finalSections.computeIfAbsent(e.getKey(), k -> new int[2])[1] += e.getValue();
         for (Map.Entry<String, int[]> e : sections.entrySet()) {
-            finalSections.computeIfAbsent(finalSection(e.getKey()), k -> new int[2])[1] += e.getValue()[1];
+            String k = finalSection(e.getKey());
+            Set<String> parts = partsInSection.get(e.getKey());
+            if (parts != null && !parts.isEmpty()) continue; // sprunget over i et afsnit med dele: tælles under delene
+            finalSections.computeIfAbsent(k, x -> new int[2])[1] += e.getValue()[1];
         }
+        // Sorter: afsnit for afsnit, nyeste først, ellers i den rækkefølge siderne blev fundet
+        List<String> secOrder = new ArrayList<>(finalSections.keySet());
+        done.sort((a, b) -> {
+            int c = Integer.compare(secOrder.indexOf(groupOf(a)), secOrder.indexOf(groupOf(b)));
+            if (c != 0) return c;
+            if (a.date != null && b.date != null && !a.date.equals(b.date)) return b.date.compareTo(a.date);
+            if (a.date != null && b.date == null) return -1;
+            if (a.date == null && b.date != null) return 1;
+            return Long.compare(a.order, b.order);
+        });
+        List<Page> pages = new ArrayList<>(done.size());
+        for (Fetched f : done) {
+            String sec = groupOf(f);
+            finalSections.get(sec)[0]++;
+            Page p = new Page(f.finalUrl, f.title, f.blocks, sec);
+            p.date = f.date == null ? null : f.date.toString();
+            p.city = f.city;
+            p.lang = f.lang;
+            p.linkCount = f.links.size();
+            pages.add(p);
+        }
+        finalSections.values().removeIf(c -> c[0] == 0 && c[1] == 0);
         sections = finalSections;
-        boolean limitReached = done.size() >= maxPages && (!queue.isEmpty() || !sitemap.isEmpty());
+        boolean limitReached = done.size() >= maxPages && pending.size > 0;
         int skippedBySection = 0;
         for (int[] c : sections.values()) skippedBySection += c[1];
         if (skippedBySection > 0) l.onLog(skippedBySection + " sider sprunget over pga. grænsen på " + sectionCap + " pr. afsnit");
-        return new Result(startUrl, pages, limitReached ? Math.max(1, queue.size()) : 0, sections, prefix);
+        if (listings > 0) l.onLog(listings + " oversigtssider (mest links) brugt til at finde sider, men ikke gemt");
+        if (tooOld > 0) l.onLog(tooOld + " sider var ældre end grænsen og er ikke gemt");
+        if (profiles > 0) l.onLog(profiles + " profilsider er ikke gemt (anonymisering)");
+        Result res = new Result(startUrl, pages, limitReached ? Math.max(1, pending.size) : 0, sections, prefix);
+        res.tooOld = tooOld;
+        res.listings = listings;
+        res.undated = undated;
+        return res;
+    }
+
+    /** Den del af sitet en side tælles under: brødkrummestien hvis den findes, ellers adressens afsnit. */
+    private String groupOf(Fetched f) {
+        return f.crumb != null ? "»" + f.crumb : finalSection(f.section);
     }
 
     /** Er afsnittet fyldt op? Så tælles siden som sprunget over. */

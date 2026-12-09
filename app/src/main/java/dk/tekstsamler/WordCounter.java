@@ -50,15 +50,47 @@ public class WordCounter {
     /** true når skabelonteksten er holdt ude, så kun brugerskrevet tekst er talt. */
     public boolean contentOnly;
 
+    // Udtryk på 2 og 3 ord (tælles inden for samme sætning)
+    private final Map<String, int[]> bigrams = new HashMap<>();
+    private final Map<String, int[]> trigrams = new HashMap<>();
+    private static final int MAX_PHRASES = 300000;
+    /** Sætningsgrænser og pladsholdere fra anonymiseringen bryder et udtryk. */
+    private static final Pattern BREAK = Pattern.compile("[.!?;:()\"«»\\n|]+|\\[(navn|telefon|link|mail)\\]");
+
     public void addText(String text) {
-        Matcher m = WORD.matcher(text);
-        while (m.find()) {
-            String w = m.group().toLowerCase(DA).replace('’', '\'');
-            if (!HAS_LETTER.matcher(w).matches()) continue; // spring rene tal over (årstal, priser …)
-            total++;
-            int[] c = counts.get(w);
-            if (c == null) counts.put(w, new int[]{1}); else c[0]++;
+        for (String sentence : BREAK.split(text)) {
+            String prev2 = null, prev1 = null;
+            Matcher m = WORD.matcher(sentence);
+            while (m.find()) {
+                String w = m.group().toLowerCase(DA).replace('’', '\'');
+                if (!HAS_LETTER.matcher(w).matches()) { prev1 = prev2 = null; continue; } // rene tal bryder udtryk
+                total++;
+                int[] c = counts.get(w);
+                if (c == null) counts.put(w, new int[]{1}); else c[0]++;
+                if (prev1 != null) {
+                    add(bigrams, prev1 + " " + w);
+                    if (prev2 != null) add(trigrams, prev2 + " " + prev1 + " " + w);
+                }
+                prev2 = prev1;
+                prev1 = w;
+            }
         }
+    }
+
+    private static void add(Map<String, int[]> map, String k) {
+        int[] c = map.get(k);
+        if (c == null) {
+            if (map.size() >= MAX_PHRASES) prune(map);
+            map.put(k, new int[]{1});
+        } else {
+            c[0]++;
+        }
+    }
+
+    /** Holder hukommelsen nede: udtryk der kun er set én gang, fjernes når listen bliver meget lang. */
+    private static void prune(Map<String, int[]> map) {
+        map.values().removeIf(c -> c[0] <= 1);
+        if (map.size() >= MAX_PHRASES * 0.8) map.values().removeIf(c -> c[0] <= 2);
     }
 
     public void addPages(List<Crawler.Page> pages) {
@@ -68,9 +100,17 @@ public class WordCounter {
     public void addAll(WordCounter other) {
         total += other.total;
         contentOnly = contentOnly || other.contentOnly;
-        for (Map.Entry<String, int[]> e : other.counts.entrySet()) {
-            int[] c = counts.get(e.getKey());
-            if (c == null) counts.put(e.getKey(), new int[]{e.getValue()[0]}); else c[0] += e.getValue()[0];
+        merge(counts, other.counts, false);
+        merge(bigrams, other.bigrams, true);
+        merge(trigrams, other.trigrams, true);
+    }
+
+    private static void merge(Map<String, int[]> into, Map<String, int[]> from, boolean limit) {
+        for (Map.Entry<String, int[]> e : from.entrySet()) {
+            int[] c = into.get(e.getKey());
+            if (c != null) { c[0] += e.getValue()[0]; continue; }
+            if (limit && into.size() >= MAX_PHRASES) prune(into);
+            into.put(e.getKey(), new int[]{e.getValue()[0]});
         }
     }
 
@@ -92,6 +132,32 @@ public class WordCounter {
         }
         list.sort((a, b) -> a.count != b.count ? Integer.compare(b.count, a.count) : a.word.compareTo(b.word));
         return list;
+    }
+
+    /**
+     * Udtryk på n ord (2 eller 3), flest først. Udtryk der kun består af småord udelades, og
+     * treordsudtryk skal begynde og slutte med et rigtigt ord. Kun udtryk set mindst 2 gange.
+     */
+    public List<Entry> phrases(int n) {
+        Map<String, int[]> map = n == 2 ? bigrams : trigrams;
+        List<Entry> list = new ArrayList<>();
+        for (Map.Entry<String, int[]> e : map.entrySet()) {
+            if (e.getValue()[0] < 2) continue;
+            String[] w = e.getKey().split(" ");
+            boolean firstStop = STOP_WORDS.contains(w[0]), lastStop = STOP_WORDS.contains(w[w.length - 1]);
+            if (n == 2 && firstStop && lastStop) continue;
+            if (n == 3 && (firstStop || lastStop)) continue;
+            list.add(new Entry(e.getKey(), e.getValue()[0]));
+        }
+        list.sort((a, b) -> a.count != b.count ? Integer.compare(b.count, a.count) : a.word.compareTo(b.word));
+        return list;
+    }
+
+    public byte[] phrasesCsv(int n) {
+        StringBuilder sb = new StringBuilder("\uFEFFPlacering;Udtryk (" + n + " ord);Antal\n");
+        int i = 1;
+        for (Entry e : phrases(n)) sb.append(i++).append(';').append(e.word).append(';').append(e.count).append('\n');
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     public String percent(int count) {

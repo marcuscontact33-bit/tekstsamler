@@ -140,7 +140,12 @@ public class DocxWriter {
         zip.flush();
     }
 
+    static String formatDate(String iso) {
+        return iso.length() == 10 ? iso.substring(8, 10) + "-" + iso.substring(5, 7) + "-" + iso.substring(0, 4) : iso;
+    }
+
     public static String sectionName(String section) {
+        if (section.startsWith("»")) return section.substring(1);
         return section.isEmpty() ? "Forside og løse sider" : "/" + section + "/";
     }
 
@@ -170,9 +175,19 @@ public class DocxWriter {
     }
 
     /** Skriver én side. level = overskriftsniveau for sidens titel. */
+    /** Når true vises sidens adresse ikke (anonymiseret: ingen links forlader telefonen). */
+    public static boolean hideUrls = false;
+
     private static void writePage(Writer w, Crawler.Page p, String heading, int level) throws IOException {
         para(w, "Heading" + level, heading);
-        para(w, "Url", p.url);
+        StringBuilder meta = new StringBuilder();
+        if (p.type != null) meta.append("Sidetype: ").append(p.type);
+        meta.append(meta.length() > 0 ? " · " : "").append("Dato: ").append(p.date != null ? formatDate(p.date) : "ukendt");
+        meta.append(" · By: ").append(p.city != null ? p.city : "ukendt");
+        meta.append(" · Sprog: ").append(p.lang != null ? p.lang : "ukendt");
+        if (!p.section.isEmpty()) meta.append(" · Afsnit: ").append(sectionName(p.section));
+        para(w, "Meta", meta.toString());
+        if (!hideUrls) para(w, "Url", p.url);
         if (p.blocks.isEmpty()) para(w, null, "(Ingen brugerskrevet tekst på denne side)");
         for (Crawler.Block b : p.blocks) {
             if (b.visitor) {
@@ -206,7 +221,9 @@ public class DocxWriter {
         tableStart(w, widths);
         row(w, widths, true, 2, "Skabelon", "Eksempel på side", "Sider", "Faste tekster");
         for (TemplateSplitter.Layout lay : shown) {
-            String ex = lay.pages.isEmpty() ? "" : lay.pages.get(0).url.replaceFirst("^https?://[^/]+", "");
+            String ex = lay.pages.isEmpty() ? "" : hideUrls
+                    ? (lay.pages.get(0).section.isEmpty() ? "" : "afsnit " + sectionName(lay.pages.get(0).section))
+                    : lay.pages.get(0).url.replaceFirst("^https?://[^/]+", "");
             row(w, widths, false, 2, String.valueOf(lay.nr), ex.isEmpty() ? "/" : ex,
                     String.valueOf(lay.pages.size()), String.valueOf(lay.templateBlocks));
         }
@@ -233,9 +250,22 @@ public class DocxWriter {
             row(w, widths, false, 2, String.valueOf(i + 1), e.word, String.valueOf(e.count), words.percent(e.count));
         }
         w.write("</w:tbl>");
+
+        for (int len = 2; len <= 3; len++) {
+            List<WordCounter.Entry> ph = words.phrases(len);
+            int m = Math.min(TOP_PHRASES, ph.size());
+            para(w, "Heading2", "De " + m + " mest brugte udtryk på " + len + " ord");
+            if (m == 0) { para(w, null, "(Ingen udtryk der går igen)"); continue; }
+            int[] pw = {1300, 5800, 1600};
+            tableStart(w, pw);
+            row(w, pw, true, 2, "Nr.", "Udtryk", "Antal");
+            for (int i = 0; i < m; i++) row(w, pw, false, 2, String.valueOf(i + 1), ph.get(i).word, String.valueOf(ph.get(i).count));
+            w.write("</w:tbl>");
+        }
     }
 
     private static final int TOP = 100;
+    private static final int TOP_PHRASES = 50;
 
     private static void row(Writer w, int[] widths, boolean header, int rightFrom, String... cells) throws IOException {
         w.write("<w:tr>");
@@ -319,6 +349,8 @@ public class DocxWriter {
         }
         s.append("<w:style w:type=\"paragraph\" w:styleId=\"Url\"><w:name w:val=\"Url\"/><w:basedOn w:val=\"Normal\"/>")
          .append("<w:pPr><w:spacing w:after=\"240\"/></w:pPr><w:rPr><w:i/><w:color w:val=\"666666\"/><w:sz w:val=\"18\"/></w:rPr></w:style>")
+         .append("<w:style w:type=\"paragraph\" w:styleId=\"Meta\"><w:name w:val=\"Meta\"/><w:basedOn w:val=\"Normal\"/>")
+         .append("<w:pPr><w:spacing w:after=\"60\"/></w:pPr><w:rPr><w:color w:val=\"2F5496\"/><w:sz w:val=\"18\"/></w:rPr></w:style>")
          .append("<w:style w:type=\"paragraph\" w:styleId=\"Punkt\"><w:name w:val=\"Punkt\"/><w:basedOn w:val=\"Normal\"/>")
          .append("<w:pPr><w:spacing w:after=\"60\"/><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:style>")
          .append("<w:style w:type=\"paragraph\" w:styleId=\"Besoegende\"><w:name w:val=\"Besøgende\"/><w:basedOn w:val=\"Normal\"/>")

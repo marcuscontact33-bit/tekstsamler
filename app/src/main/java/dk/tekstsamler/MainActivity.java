@@ -37,8 +37,8 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
 
-    private EditText urlField, nameField, maxField, delayField, threadsField, sitesField, sectionField;
-    private CheckBox keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath;
+    private EditText urlField, nameField, maxField, delayField, threadsField, sitesField, sectionField, monthsField;
+    private CheckBox keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath, anonymize;
     private Button addButton, startButton, openButton, shareButton, crashButton;
     private String crashReport;
     private LinearLayout sitesList;
@@ -232,6 +232,7 @@ public class MainActivity extends Activity {
         if (max < 1) max = 1;
         if (max > 200000) max = 200000;
         int sectionCap = Math.max(0, parseInt(sectionField.getText().toString(), 5000));
+        int months = Math.max(0, parseInt(monthsField.getText().toString(), 24));
         long delay = Math.round(parseDouble(delayField.getText().toString(), 0.5) * 1000);
         if (delay < 0) delay = 0;
         int threads = Math.max(1, Math.min(10, parseInt(threadsField.getText().toString(), 4)));
@@ -242,6 +243,8 @@ public class MainActivity extends Activity {
         prefs.edit().putString("max", String.valueOf(max))
                 .putString("threads", String.valueOf(threads))
                 .putString("sectionCap", String.valueOf(sectionCap))
+                .putString("months", String.valueOf(months))
+                .putBoolean("anonymize", anonymize.isChecked())
                 .putBoolean("onlyUnderPath", onlyUnderPath.isChecked())
                 .putString("parallelSites", String.valueOf(parallelSites))
                 .putString("delay", delayField.getText().toString())
@@ -260,6 +263,8 @@ public class MainActivity extends Activity {
                 .putExtra(CrawlService.EXTRA_DELAY, delay)
                 .putExtra(CrawlService.EXTRA_THREADS, threads)
                 .putExtra(CrawlService.EXTRA_SECTION_CAP, sectionCap)
+                .putExtra(CrawlService.EXTRA_MONTHS, months)
+                .putExtra(CrawlService.EXTRA_ANONYMIZE, anonymize.isChecked())
                 .putExtra(CrawlService.EXTRA_ONLY_UNDER_PATH, onlyUnderPath.isChecked())
                 .putExtra(CrawlService.EXTRA_PARALLEL_SITES, parallelSites)
                 .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked())
@@ -315,6 +320,8 @@ public class MainActivity extends Activity {
         delayField.setEnabled(!running);
         threadsField.setEnabled(!running);
         sectionField.setEnabled(!running);
+        monthsField.setEnabled(!running);
+        anonymize.setEnabled(!running);
         onlyUnderPath.setEnabled(!running);
         sitesField.setEnabled(!running);
         keepMenus.setEnabled(!running);
@@ -440,10 +447,11 @@ public class MainActivity extends Activity {
         sectionField.setInputType(InputType.TYPE_CLASS_NUMBER);
         sectionField.setText(prefs.getString("sectionCap", "5000"));
         c5.addView(sectionField);
-        TextView sectionHelp = new TextView(this);
-        sectionHelp.setText("Afsnit findes ud fra adresserne, fx /forum/biler/ eller /annonce/. Store websites bliver delt i ét dokument pr. afsnit.");
-        sectionHelp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        c6.addView(sectionHelp);
+        c6.addView(label("Kun sider fra de seneste (måneder, 0 = alle)"));
+        monthsField = new EditText(this);
+        monthsField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        monthsField.setText(prefs.getString("months", "24"));
+        c6.addView(monthsField);
         row3.addView(c5);
         row3.addView(c6);
         root.addView(row3);
@@ -452,6 +460,16 @@ public class MainActivity extends Activity {
         onlyUnderPath.setText("Hent kun sider under den indtastede adresse (fx forum.dk/biler/ → kun /biler/)");
         onlyUnderPath.setChecked(prefs.getBoolean("onlyUnderPath", true));
         root.addView(onlyUnderPath);
+
+        TextView sectionHelp = new TextView(this);
+        sectionHelp.setText("Appen tager et jævnt udsnit: lige mange sider fra hvert afsnit (fx /forum/anmeldelser/), tilfældigt valgt inden for afsnittet.");
+        sectionHelp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        root.addView(sectionHelp);
+
+        anonymize = new CheckBox(this);
+        anonymize.setText("Anonymisér: fjern telefonnumre, mails, links og navne, før filen gemmes");
+        anonymize.setChecked(prefs.getBoolean("anonymize", true));
+        root.addView(anonymize);
 
         keepMenus = new CheckBox(this);
         keepMenus.setText("Medtag menuer, sidehoved og sidefod");

@@ -75,6 +75,18 @@ public class TemplateSplitter {
         return text.toLowerCase(Locale.ROOT).replaceAll("[\\s\\u00a0]+", " ").trim();
     }
 
+    /** Linjer der står på flere end så mange sider, er menuer o.l. – også inde i indlægsområder. */
+    static final int REPEAT_LIMIT = 3;
+    /** Reglen bruges kun på websites med mindst så mange sider (på små sites går for meget igen tilfældigt). */
+    static final int REPEAT_MIN_PAGES = 20;
+
+    /** Nøgle til at genkende gentagne linjer: korte linjer sammenlignes uden tal ("12 svar" = "345 svar"). */
+    static String repeatKey(String key) {
+        int words = 0;
+        for (String t : key.split(" ")) if (t.matches(".*\\p{L}.*")) words++;
+        return words <= 8 ? key.replaceAll("\\d+([.,]\\d+)*", "#") : key;
+    }
+
     /**
      * Hvor ens to sæt skabelontekst er (0..1). Tekst der kendetegner en sidetype (står på en del af siderne)
      * vægter mest. Tekst der står på næsten alle sider (sidehoved, sidefod) eller kun på få sider
@@ -124,6 +136,17 @@ public class TemplateSplitter {
         for (Map.Entry<String, Integer> e : pageCounts.entrySet()) {
             double share = e.getValue() / (double) pages.size();
             weight.put(e.getKey(), Math.max(MIN_WEIGHT, Math.min(share, 1 - share)));
+        }
+
+        // Linjer der går igen på flere end REPEAT_LIMIT sider (korte linjer uden hensyn til tal)
+        Set<String> repeated = new HashSet<>();
+        if (pages.size() >= REPEAT_MIN_PAGES) {
+            Map<String, Integer> rc = new HashMap<>();
+            for (List<String> keys : pageKeys) {
+                Set<String> seen = new HashSet<>();
+                for (String k : keys) if (seen.add(repeatKey(k))) rc.merge(repeatKey(k), 1, Integer::sum);
+            }
+            for (Map.Entry<String, Integer> e : rc.entrySet()) if (e.getValue() > REPEAT_LIMIT) repeated.add(e.getKey());
         }
 
         // 2. Saml sider med (næsten) samme skabelontekst
@@ -218,15 +241,16 @@ public class TemplateSplitter {
             for (int j = 0; j < p.blocks.size(); j++) {
                 Crawler.Block b = p.blocks.get(j);
                 String k = pageKeys.get(i).get(j);
-                if (!b.visitor && tk.contains(k)) {
+                if ((!b.visitor && tk.contains(k)) || repeated.contains(repeatKey(k))) {
                     templateChars += b.text.length();
                     if (seen.add(k)) templateUse.merge(k, 1, Integer::sum);
+                    if (!firstBlock.containsKey(k)) firstBlock.put(k, b);
                 } else {
                     own.add(b);
                     contentChars += b.text.length();
                 }
             }
-            Crawler.Page cp = new Crawler.Page(p.url, p.title, own, p.section);
+            Crawler.Page cp = p.withBlocks(own);
             content.add(cp);
             layouts.get(layoutIdx[i]).pages.add(cp);
         }

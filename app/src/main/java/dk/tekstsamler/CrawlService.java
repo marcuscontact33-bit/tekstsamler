@@ -53,6 +53,8 @@ public class CrawlService extends Service {
     public static final String EXTRA_PARALLEL_SITES = "parallelSites";
     public static final String EXTRA_SECTION_CAP = "sectionCap";
     public static final String EXTRA_ONLY_UNDER_PATH = "onlyUnderPath";
+    public static final String EXTRA_MONTHS = "months";
+    public static final String EXTRA_ANONYMIZE = "anonymize";
     /** Over så mange sider deles et website op i ét dokument pr. afsnit. */
     private static final int SPLIT_OVER = 1000;
     /** Højst så mange sider i ét dokument, når en skabelon bruges på rigtig mange sider. */
@@ -96,6 +98,9 @@ public class CrawlService extends Service {
         o.parallelSites = intent.getIntExtra(EXTRA_PARALLEL_SITES, 2);
         o.sectionCap = intent.getIntExtra(EXTRA_SECTION_CAP, 5000);
         o.onlyUnderPath = intent.getBooleanExtra(EXTRA_ONLY_UNDER_PATH, true);
+        o.months = intent.getIntExtra(EXTRA_MONTHS, 24);
+        o.anonymize = intent.getBooleanExtra(EXTRA_ANONYMIZE, true);
+        DocxWriter.hideUrls = o.anonymize;
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tekstsamler:crawl");
@@ -108,9 +113,9 @@ public class CrawlService extends Service {
 
     private static class Options {
         String fileName;
-        int max, threads, parallelSites, sectionCap;
+        int max, threads, parallelSites, sectionCap, months;
         long delay;
-        boolean keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath;
+        boolean keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath, anonymize;
     }
 
     /** Fælles for alle websites i én kørsel. */
@@ -131,7 +136,11 @@ public class CrawlService extends Service {
         StringBuilder summary = new StringBuilder();
         summary.append("Tekstsamling hentet ")
                .append(new SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.ROOT).format(new Date()))
-               .append("\nHøjst ").append(o.max).append(" sider pr. website\n\n");
+               .append("\nHøjst ").append(o.max).append(" sider pr. website")
+               .append(o.sectionCap > 0 ? ", højst " + o.sectionCap + " pr. afsnit (jævnt udsnit)" : "")
+               .append(o.months > 0 ? ", kun sider fra de seneste " + o.months + " måneder" : "")
+               .append(o.anonymize ? "\nTelefonnumre, mails, links og navne er fjernet fra teksten." : "")
+               .append("\n\n");
 
         // Zip-filen skrives først i appens egen mappe og flyttes til Overførsler, når den er færdig.
         // Så efterlades der aldrig en halvfærdig fil i Overførsler, hvis appen bliver lukket undervejs.
@@ -159,6 +168,12 @@ public class CrawlService extends Service {
                 if (o.countWords && job.docs.get() > 1) {
                     zip.putNextEntry(new ZipEntry("alle_websites_ordliste.csv"));
                     zip.write(job.allWords.toCsv(o.skipStop));
+                    zip.closeEntry();
+                    zip.putNextEntry(new ZipEntry("alle_websites_udtryk_2_ord.csv"));
+                    zip.write(job.allWords.phrasesCsv(2));
+                    zip.closeEntry();
+                    zip.putNextEntry(new ZipEntry("alle_websites_udtryk_3_ord.csv"));
+                    zip.write(job.allWords.phrasesCsv(3));
                     zip.closeEntry();
                     summary.append("\nAlle websites samlet: ").append(job.allWords.total()).append(" ord, ")
                            .append(job.allWords.unique()).append(" forskellige. Mest brugt: ")
@@ -224,6 +239,7 @@ public class CrawlService extends Service {
         try {
             Crawler.Result r = new Crawler(o.max, o.delay, o.keepMenus, o.threads)
                     .sectionCap(o.sectionCap).onlyUnderPath(o.onlyUnderPath)
+                    .monthsBack(o.months).anonymize(o.anonymize)
                     .crawl(url, listener(label));
             if (r.pages.isEmpty()) {
                 summary.append("–  ").append(url).append(": ingen tekst fundet\n");
@@ -235,6 +251,11 @@ public class CrawlService extends Service {
             TemplateSplitter.Result found = (o.splitTemplate || o.countWords) ? TemplateSplitter.split(r.pages) : null;
             TemplateSplitter.Result tpl = o.splitTemplate ? found : null;
             List<Crawler.Page> pages = tpl != null ? tpl.pages : r.pages;
+            // Sidetype ud fra den brugerskrevne tekst
+            for (Crawler.Page p : (found != null ? found.pages : r.pages)) p.type = Metadata.pageType(p);
+            if (found != null && tpl == null) {
+                for (int i = 0; i < r.pages.size(); i++) r.pages.get(i).type = found.pages.get(i).type;
+            }
             WordCounter words = null;
             if (o.countWords) {
                 words = new WordCounter();
@@ -255,7 +276,12 @@ public class CrawlService extends Service {
                 DocxWriter.write(doc, r.startUrl, pages, words, o.skipStop, tpl, null,
                         showSections ? r.sections : null, o.sectionCap);
                 addToZip(job, entry, doc.toByteArray());
-                if (words != null) addToZip(job, base + "_ordliste.csv", words.toCsv(o.skipStop));
+                if (words != null) {
+                    addToZip(job, base + "_ordliste.csv", words.toCsv(o.skipStop));
+                    addToZip(job, base + "_udtryk_2_ord.csv", words.phrasesCsv(2));
+                    addToZip(job, base + "_udtryk_3_ord.csv", words.phrasesCsv(3));
+                }
+                addToZip(job, base + "_sider.csv", pagesCsv(found != null ? found.pages : r.pages, tpl, o.anonymize));
             } else {
                 // Stort website: én mappe med et overblik og ét dokument pr. afsnit
                 String folder = base + "/";
@@ -264,7 +290,12 @@ public class CrawlService extends Service {
                 DocxWriter.write(ov, r.startUrl, new ArrayList<>(), words, o.skipStop, tpl,
                         "Overblik – " + r.pages.size() + " sider i " + r.sections.size() + " afsnit", r.sections, o.sectionCap);
                 addToZip(job, folder + "00_overblik.docx", ov.toByteArray());
-                if (words != null) addToZip(job, folder + "00_ordliste.csv", words.toCsv(o.skipStop));
+                if (words != null) {
+                    addToZip(job, folder + "00_ordliste.csv", words.toCsv(o.skipStop));
+                    addToZip(job, folder + "00_udtryk_2_ord.csv", words.phrasesCsv(2));
+                    addToZip(job, folder + "00_udtryk_3_ord.csv", words.phrasesCsv(3));
+                }
+                addToZip(job, folder + "00_sider.csv", pagesCsv(found != null ? found.pages : r.pages, tpl, o.anonymize));
 
                 if (tpl != null) {
                     // Ét dokument pr. skabelon (store skabeloner deles i dele á højst PART_SIZE sider)
@@ -292,7 +323,7 @@ public class CrawlService extends Service {
                 Set<String> used = new HashSet<>();
                 for (java.util.Map.Entry<String, List<Crawler.Page>> e : bySection.entrySet()) {
                     if (e.getValue().isEmpty()) continue;
-                    String secName = e.getKey().isEmpty() ? "forside" : e.getKey().replace('/', '_');
+                    String secName = e.getKey().isEmpty() ? "forside" : e.getKey().replace("»", "").replace('/', '_');
                     String file = folder + String.format(Locale.ROOT, "%02d_", nr++)
                             + uniqueName(safeName(secName), used) + ".docx";
                     ByteArrayOutputStream doc = new ByteArrayOutputStream();
@@ -311,6 +342,16 @@ public class CrawlService extends Service {
             if (r.pathPrefix != null) summary.append(" (kun under ").append(r.pathPrefix).append("/)");
             if (r.notFetched > 0) summary.append(" (grænsen for websitet blev nået)");
             summary.append('\n');
+            if (r.tooOld > 0 || r.listings > 0 || r.undated > 0) {
+                summary.append("   ");
+                if (r.tooOld > 0) summary.append(r.tooOld).append(" for gamle sider sprunget over. ");
+                if (r.listings > 0) summary.append(r.listings).append(" oversigtssider kun brugt til at finde sider. ");
+                if (r.undated > 0) summary.append(r.undated).append(" gemte sider uden dato. ");
+                summary.append('\n');
+            }
+            java.util.Map<String, Integer> types = new java.util.TreeMap<>();
+            for (Crawler.Page p : pages) types.merge(p.type == null ? "Side" : p.type, 1, Integer::sum);
+            summary.append("   Sidetyper: ").append(types).append('\n');
             int skipped = 0, fullSections = 0;
             for (int[] c : r.sections.values()) { skipped += c[1]; if (c[1] > 0) fullSections++; }
             if (r.sections.size() > 1 || skipped > 0) {
@@ -342,6 +383,30 @@ public class CrawlService extends Service {
             job.summaries[idx] = summary.toString();
             CrawlState.siteFinished(label);
         }
+    }
+
+    /** Én linje pr. side: nr, sidetype, dato, by, sprog, skabelon, afsnit, antal ord, titel (og adresse hvis ikke anonymiseret). */
+    private static byte[] pagesCsv(List<Crawler.Page> pages, TemplateSplitter.Result tpl, boolean anonymize) {
+        StringBuilder sb = new StringBuilder("\uFEFFNr;Sidetype;Dato;By;Sprog;Skabelon;Afsnit;Ord (brugerskrevet);Titel" + (anonymize ? "" : ";Adresse") + "\n");
+        int nr = 1;
+        for (Crawler.Page p : pages) {
+            WordCounter wc = new WordCounter();
+            for (Crawler.Block b : p.blocks) wc.addText(b.text);
+            Integer lay = tpl != null ? tpl.layoutOf.get(p) : null;
+            sb.append(nr++).append(';').append(csv(p.type)).append(';').append(p.date != null ? DocxWriter.formatDate(p.date) : "")
+              .append(';').append(csv(p.city)).append(';').append(csv(p.lang)).append(';').append(lay != null ? lay : "")
+              .append(';').append(csv(DocxWriter.sectionName(p.section))).append(';').append(wc.total())
+              .append(';').append(csv(p.title));
+            if (!anonymize) sb.append(';').append(csv(p.url));
+            sb.append('\n');
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String csv(String s) {
+        if (s == null) return "";
+        String t = s.replace('\n', ' ').replace('\r', ' ');
+        return t.contains(";") || t.contains("\"") ? "\"" + t.replace("\"", "\"\"") + "\"" : t;
     }
 
     /** Kun én tråd må skrive i zip-filen ad gangen. */
