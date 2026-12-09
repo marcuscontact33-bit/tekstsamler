@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     private EditText urlField, nameField, maxField, delayField;
-    private CheckBox keepMenus;
+    private CheckBox keepMenus, countWords, skipStop;
     private Button addButton, startButton, openButton, shareButton;
     private LinearLayout sitesList;
     private TextView sitesHeader, statusText, logText;
@@ -187,7 +187,9 @@ public class MainActivity extends Activity {
 
         prefs.edit().putString("max", String.valueOf(max))
                 .putString("delay", delayField.getText().toString())
-                .putBoolean("keepMenus", keepMenus.isChecked()).apply();
+                .putBoolean("keepMenus", keepMenus.isChecked())
+                .putBoolean("countWords", countWords.isChecked())
+                .putBoolean("skipStop", skipStop.isChecked()).apply();
 
         CrawlState.reset(max, sites.size());
         lastLog = "";
@@ -196,7 +198,9 @@ public class MainActivity extends Activity {
                 .putExtra(CrawlService.EXTRA_NAME, name)
                 .putExtra(CrawlService.EXTRA_MAX, max)
                 .putExtra(CrawlService.EXTRA_DELAY, delay)
-                .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked());
+                .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked())
+                .putExtra(CrawlService.EXTRA_COUNT_WORDS, countWords.isChecked())
+                .putExtra(CrawlService.EXTRA_SKIP_STOP, skipStop.isChecked());
         startForegroundService(i);
         rebuildSites();
         refresh();
@@ -245,6 +249,8 @@ public class MainActivity extends Activity {
         maxField.setEnabled(!running);
         delayField.setEnabled(!running);
         keepMenus.setEnabled(!running);
+        countWords.setEnabled(!running);
+        skipStop.setEnabled(!running && countWords.isChecked());
 
         progress.setVisibility(running ? View.VISIBLE : View.GONE);
         progress.setMax(Math.max(CrawlState.max, 1));
@@ -279,7 +285,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView intro = new TextView(this);
-        intro.setText("Henter al tekst fra et eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. website.");
+        intro.setText("Henter al tekst fra et eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. website – med optælling af de mest brugte ord.");
         intro.setPadding(0, dp(4), 0, dp(16));
         root.addView(intro);
 
@@ -342,6 +348,19 @@ public class MainActivity extends Activity {
         keepMenus.setText("Medtag menuer, sidehoved og sidefod");
         keepMenus.setChecked(prefs.getBoolean("keepMenus", false));
         root.addView(keepMenus);
+
+        countWords = new CheckBox(this);
+        countWords.setText("Tæl hvor mange gange ordene bruges");
+        countWords.setChecked(prefs.getBoolean("countWords", true));
+        root.addView(countWords);
+
+        skipStop = new CheckBox(this);
+        skipStop.setText("Udelad småord (og, i, at, the, and …) fra ordlisten");
+        skipStop.setChecked(prefs.getBoolean("skipStop", true));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sp.setMarginStart(dp(32));
+        root.addView(skipStop, sp);
+        countWords.setOnCheckedChangeListener((b, on) -> skipStop.setEnabled(on));
 
         startButton = new Button(this);
         startButton.setText("Start");

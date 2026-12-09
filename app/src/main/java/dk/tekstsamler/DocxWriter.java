@@ -16,6 +16,12 @@ import java.util.zip.ZipOutputStream;
 public class DocxWriter {
 
     public static void write(OutputStream os, String startUrl, List<Crawler.Page> pages) throws IOException {
+        write(os, startUrl, pages, null, true);
+    }
+
+    /** @param words ordoptælling der vises forrest (eller null) */
+    public static void write(OutputStream os, String startUrl, List<Crawler.Page> pages,
+                             WordCounter words, boolean skipStopWords) throws IOException {
         ZipOutputStream zip = new ZipOutputStream(os);
         Writer w = new OutputStreamWriter(zip, StandardCharsets.UTF_8);
 
@@ -49,7 +55,10 @@ public class DocxWriter {
         para(w, null, "Hentet " + date + " fra " + startUrl);
         para(w, null, "Antal sider: " + pages.size());
         para(w, "Heading1", "Indhold");
+        if (words != null) para(w, null, "Ordoptælling");
         for (int i = 0; i < pages.size(); i++) para(w, null, (i + 1) + ". " + pages.get(i).title);
+
+        if (words != null) wordSection(w, words, skipStopWords);
 
         for (int i = 0; i < pages.size(); i++) {
             Crawler.Page p = pages.get(i);
@@ -81,6 +90,49 @@ public class DocxWriter {
         zip.closeEntry();
         zip.finish();
         zip.flush();
+    }
+
+    private static void wordSection(Writer w, WordCounter words, boolean skipStopWords) throws IOException {
+        w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+        para(w, "Heading1", "Ordoptælling");
+        para(w, null, "Ord i alt: " + String.format(Locale.forLanguageTag("da-DK"), "%,d", words.total())
+                + "    Forskellige ord: " + String.format(Locale.forLanguageTag("da-DK"), "%,d", words.unique()));
+        List<WordCounter.Entry> list = words.sorted(skipStopWords);
+        int n = Math.min(TOP, list.size());
+        para(w, null, "De " + n + " mest brugte ord" + (skipStopWords ? " (småord som og, i, at, the, and er udeladt)" : "")
+                + ". Den fulde liste ligger som regneark (CSV) i zip-filen. Andel er beregnet af alle ord på websitet.");
+
+        int[] widths = {1300, 4200, 1600, 2000};
+        w.write("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
+        for (String b : new String[]{"top", "left", "bottom", "right", "insideH", "insideV"}) {
+            w.write("<w:" + b + " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>");
+        }
+        w.write("</w:tblBorders><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
+        for (int x : widths) w.write("<w:gridCol w:w=\"" + x + "\"/>");
+        w.write("</w:tblGrid>");
+        row(w, widths, true, "Nr.", "Ord", "Antal", "Andel (%)");
+        for (int i = 0; i < n; i++) {
+            WordCounter.Entry e = list.get(i);
+            row(w, widths, false, String.valueOf(i + 1), e.word, String.valueOf(e.count), words.percent(e.count));
+        }
+        w.write("</w:tbl>");
+    }
+
+    private static final int TOP = 100;
+
+    private static void row(Writer w, int[] widths, boolean header, String... cells) throws IOException {
+        w.write("<w:tr>");
+        if (header) w.write("<w:trPr><w:tblHeader/></w:trPr>");
+        for (int i = 0; i < cells.length; i++) {
+            w.write("<w:tc><w:tcPr><w:tcW w:w=\"" + widths[i] + "\" w:type=\"dxa\"/>");
+            if (header) w.write("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D9E2F3\"/>");
+            w.write("</w:tcPr><w:p><w:pPr><w:spacing w:after=\"0\"/>");
+            if (i >= 2) w.write("<w:jc w:val=\"right\"/>");
+            w.write("</w:pPr><w:r>");
+            if (header) w.write("<w:rPr><w:b/></w:rPr>");
+            w.write("<w:t xml:space=\"preserve\">" + esc(cells[i]) + "</w:t></w:r></w:p></w:tc>");
+        }
+        w.write("</w:tr>");
     }
 
     private static void entry(ZipOutputStream zip, Writer w, String name, String content) throws IOException {
