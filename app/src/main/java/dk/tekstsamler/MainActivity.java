@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -27,17 +28,22 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
 
-    private EditText urlField, maxField, delayField;
+    private EditText urlField, nameField, maxField, delayField;
     private CheckBox keepMenus;
-    private Button startButton, openButton, shareButton;
-    private TextView statusText, logText;
+    private Button addButton, startButton, openButton, shareButton;
+    private LinearLayout sitesList;
+    private TextView sitesHeader, statusText, logText;
     private ProgressBar progress;
-    private ScrollView logScroll;
+    private final ArrayList<String> sites = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private String lastLog = "";
@@ -53,8 +59,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("indstillinger", MODE_PRIVATE);
+        String saved = prefs.getString("sites", prefs.getString("url", ""));
+        for (String s : saved.split("\n")) if (!s.trim().isEmpty()) sites.add(s.trim());
         setContentView(buildUi());
-        urlField.setText(prefs.getString("url", ""));
+        rebuildSites();
         handleShare(getIntent());
 
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -68,17 +76,90 @@ public class MainActivity extends Activity {
         handleShare(intent);
     }
 
-    /** Del en side fra Chrome/Samsung Internet til appen, så udfyldes adressen. */
+    /** Del en side fra Chrome/Samsung Internet til appen, så tilføjes den til listen. */
     private void handleShare(Intent intent) {
         if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
         if (text == null) return;
         Matcher m = Pattern.compile("https?://\\S+").matcher(text);
-        urlField.setText(m.find() ? m.group() : text.trim());
+        if (addSite(m.find() ? m.group() : text.trim())) {
+            Toast.makeText(this, "Website tilføjet", Toast.LENGTH_SHORT).show();
+        }
+        intent.setAction(Intent.ACTION_MAIN); // undgå at tilføje igen ved skærmrotation
     }
 
     @Override protected void onResume() { super.onResume(); handler.post(ticker); }
     @Override protected void onPause() { super.onPause(); handler.removeCallbacks(ticker); }
+
+    // ---------------------------------------------------------------- websites
+
+    /** Tilføjer en eller flere adresser (adskilt af mellemrum, komma eller linjeskift). */
+    private boolean addSite(String input) {
+        boolean added = false;
+        for (String part : input.split("[\\s,;]+")) {
+            String u = part.trim();
+            if (u.isEmpty()) continue;
+            if (!u.contains("://")) u = "https://" + u;
+            if (!u.matches("https?://[^\\s/]+\\.[^\\s]*.*") && !u.matches("https?://[^\\s/]+:\\d+.*")) {
+                Toast.makeText(this, "Ugyldig adresse: " + part, Toast.LENGTH_SHORT).show();
+                continue;
+            }
+            boolean dup = false;
+            for (String s : sites) if (s.equalsIgnoreCase(u)) dup = true;
+            if (dup) continue;
+            sites.add(u);
+            added = true;
+        }
+        if (added) {
+            saveSites();
+            rebuildSites();
+        }
+        return added;
+    }
+
+    private void addFromField() {
+        String t = urlField.getText().toString().trim();
+        if (t.isEmpty()) return;
+        addSite(t);
+        urlField.setText("");
+    }
+
+    private void saveSites() {
+        prefs.edit().putString("sites", TextUtils.join("\n", sites)).apply();
+    }
+
+    private void rebuildSites() {
+        sitesList.removeAllViews();
+        boolean running = CrawlState.running;
+        for (int i = 0; i < sites.size(); i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView t = new TextView(this);
+            t.setText((i + 1) + ".  " + sites.get(i).replaceFirst("^https?://", ""));
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
+            Button del = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            del.setText("✕");
+            del.setContentDescription("Fjern " + sites.get(i));
+            del.setEnabled(!running);
+            del.setOnClickListener(v -> {
+                sites.remove(idx);
+                saveSites();
+                rebuildSites();
+            });
+            row.addView(del, new LinearLayout.LayoutParams(dp(48), dp(44)));
+            sitesList.addView(row);
+        }
+        sitesHeader.setText(sites.isEmpty()
+                ? "Ingen websites tilføjet endnu"
+                : sites.size() + (sites.size() == 1 ? " website" : " websites") + " – ét dokument pr. website");
+    }
 
     // ---------------------------------------------------------------- handlinger
 
@@ -89,59 +170,78 @@ public class MainActivity extends Activity {
             refresh();
             return;
         }
-        String url = urlField.getText().toString().trim();
-        if (url.isEmpty()) {
-            urlField.setError("Skriv adressen på en hjemmeside");
+        addFromField(); // tæl også en adresse med, der er skrevet men ikke tilføjet
+        if (sites.isEmpty()) {
+            urlField.setError("Tilføj mindst ét website");
             return;
         }
+        String name = nameField.getText().toString().trim();
+        if (name.isEmpty()) name = defaultName();
+        name = CrawlService.safeName(name.replaceAll("(?i)\\.zip$", "")) + ".zip";
+
         int max = parseInt(maxField.getText().toString(), 1000);
         if (max < 1) max = 1;
         if (max > 100000) max = 100000;
         long delay = Math.round(parseDouble(delayField.getText().toString(), 0.5) * 1000);
         if (delay < 0) delay = 0;
 
-        prefs.edit().putString("url", url).putString("max", String.valueOf(max))
+        prefs.edit().putString("max", String.valueOf(max))
                 .putString("delay", delayField.getText().toString())
                 .putBoolean("keepMenus", keepMenus.isChecked()).apply();
 
-        CrawlState.reset(max);
+        CrawlState.reset(max, sites.size());
         lastLog = "";
         Intent i = new Intent(this, CrawlService.class)
-                .putExtra(CrawlService.EXTRA_URL, url)
+                .putStringArrayListExtra(CrawlService.EXTRA_URLS, new ArrayList<>(sites))
+                .putExtra(CrawlService.EXTRA_NAME, name)
                 .putExtra(CrawlService.EXTRA_MAX, max)
                 .putExtra(CrawlService.EXTRA_DELAY, delay)
                 .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked());
         startForegroundService(i);
+        rebuildSites();
         refresh();
+    }
+
+    private static String defaultName() {
+        return "Tekstsamling_" + new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.ROOT).format(new Date());
     }
 
     private void openResult() {
         Uri uri = CrawlState.resultUri;
         if (uri == null) return;
-        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, CrawlService.DOCX_MIME)
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, CrawlService.ZIP_MIME)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivity(i);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "Installér Word, Google Docs eller Samsung-dokumentlæser for at åbne filen", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Åbn filen i Mine filer → Overførsler → Tekstsamler", Toast.LENGTH_LONG).show();
         }
     }
 
     private void shareResult() {
         Uri uri = CrawlState.resultUri;
         if (uri == null) return;
-        Intent i = new Intent(Intent.ACTION_SEND).setType(CrawlService.DOCX_MIME)
+        Intent i = new Intent(Intent.ACTION_SEND).setType(CrawlService.ZIP_MIME)
                 .putExtra(Intent.EXTRA_STREAM, uri)
                 .putExtra(Intent.EXTRA_SUBJECT, CrawlState.resultName)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivity(Intent.createChooser(i, "Del dokument"));
+        startActivity(Intent.createChooser(i, "Del zip-fil"));
     }
+
+    private boolean wasRunning;
 
     private void refresh() {
         boolean running = CrawlState.running;
+        if (running != wasRunning) {
+            wasRunning = running;
+            rebuildSites(); // slå ✕-knapper til/fra
+            if (!running && CrawlState.resultUri != null) nameField.setText("");
+        }
         startButton.setText(running ? (CrawlState.cancelRequested ? "Stopper …" : "Stop og gem") : "Start");
         startButton.setEnabled(!(running && CrawlState.cancelRequested));
         urlField.setEnabled(!running);
+        addButton.setEnabled(!running);
+        nameField.setEnabled(!running);
         maxField.setEnabled(!running);
         delayField.setEnabled(!running);
         keepMenus.setEnabled(!running);
@@ -159,16 +259,18 @@ public class MainActivity extends Activity {
         if (!log.equals(lastLog)) {
             lastLog = log;
             logText.setText(log);
-            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         }
     }
 
     // ---------------------------------------------------------------- skærmopbygning
 
     private View buildUi() {
+        int pad = dp(20);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
+        scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("Tekstsamler");
@@ -177,23 +279,51 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView intro = new TextView(this);
-        intro.setText("Henter al tekst fra en hjemmeside og samler den side for side i ét Word-dokument.");
+        intro.setText("Henter al tekst fra et eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. website.");
         intro.setPadding(0, dp(4), 0, dp(16));
         root.addView(intro);
 
-        root.addView(label("Hjemmesidens adresse"));
+        // Tilføj website
+        root.addView(label("Tilføj website"));
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setOrientation(LinearLayout.HORIZONTAL);
+        addRow.setGravity(Gravity.CENTER_VERTICAL);
         urlField = new EditText(this);
         urlField.setHint("fx www.eksempel.dk");
         urlField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         urlField.setSingleLine(true);
-        urlField.setImeOptions(EditorInfo.IME_ACTION_GO);
-        urlField.setOnEditorActionListener((v, id, e) -> { if (id == EditorInfo.IME_ACTION_GO) { startOrStop(); return true; } return false; });
-        root.addView(urlField);
+        urlField.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        urlField.setOnEditorActionListener((v, id, e) -> { addFromField(); return true; });
+        addRow.addView(urlField, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        addButton = new Button(this);
+        addButton.setText("Tilføj");
+        addButton.setOnClickListener(v -> addFromField());
+        addRow.addView(addButton);
+        root.addView(addRow);
 
+        sitesHeader = new TextView(this);
+        sitesHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sitesHeader.setPadding(0, dp(8), 0, dp(2));
+        root.addView(sitesHeader);
+        sitesList = new LinearLayout(this);
+        sitesList.setOrientation(LinearLayout.VERTICAL);
+        root.addView(sitesList);
+
+        // Filnavn
+        TextView nameLabel = label("Navn på zip-filen");
+        nameLabel.setPadding(0, dp(12), 0, 0);
+        root.addView(nameLabel);
+        nameField = new EditText(this);
+        nameField.setHint(defaultName() + " (standard)");
+        nameField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        nameField.setSingleLine(true);
+        root.addView(nameField);
+
+        // Indstillinger
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout c1 = column(), c2 = column();
-        c1.addView(label("Højst antal sider"));
+        c1.addView(label("Højst sider pr. website"));
         maxField = new EditText(this);
         maxField.setInputType(InputType.TYPE_CLASS_NUMBER);
         maxField.setText(prefs.getString("max", "1000"));
@@ -232,7 +362,7 @@ public class MainActivity extends Activity {
         LinearLayout resultRow = new LinearLayout(this);
         resultRow.setOrientation(LinearLayout.HORIZONTAL);
         openButton = new Button(this);
-        openButton.setText("Åbn dokument");
+        openButton.setText("Åbn zip-fil");
         openButton.setOnClickListener(v -> openResult());
         shareButton = new Button(this);
         shareButton.setText("Del");
@@ -241,22 +371,21 @@ public class MainActivity extends Activity {
         resultRow.addView(shareButton, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         root.addView(resultRow);
 
-        logScroll = new ScrollView(this);
         logText = new TextView(this);
         logText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         logText.setTypeface(Typeface.MONOSPACE);
         logText.setTextIsSelectable(true);
-        logScroll.addView(logText);
-        root.addView(logScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        logText.setPadding(0, dp(8), 0, 0);
+        root.addView(logText);
 
         root.setPadding(pad, pad, pad, pad);
         // Android 15 tegner appen helt ud til kanten – hold afstand til statuslinje og tastatur
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
-            v.setPadding(pad + i.left, pad + i.top, pad + i.right, pad + i.bottom);
+            root.setPadding(pad + i.left, pad + i.top, pad + i.right, pad + i.bottom);
             return WindowInsets.CONSUMED;
         });
-        return root;
+        return scroll;
     }
 
     private LinearLayout column() {

@@ -10,8 +10,10 @@ public final class CrawlState {
 
     public static volatile boolean running;
     public static volatile boolean cancelRequested;
-    public static volatile int count;
-    public static volatile int max;
+    public static volatile int count;        // sider hentet på det aktuelle website
+    public static volatile int max;          // højst antal sider pr. website
+    public static volatile int siteIndex;    // 1-baseret
+    public static volatile int siteCount;
     public static volatile String status = "";
     public static volatile Uri resultUri;
     public static volatile String resultName;
@@ -30,12 +32,14 @@ public final class CrawlState {
         return sb.toString();
     }
 
-    public static synchronized void reset(int maxPages) {
+    public static synchronized void reset(int maxPages, int sites) {
         LOG.clear();
         running = true;
         cancelRequested = false;
         count = 0;
         max = maxPages;
+        siteIndex = 0;
+        siteCount = sites;
         status = "Starter …";
         resultUri = null;
         resultName = null;

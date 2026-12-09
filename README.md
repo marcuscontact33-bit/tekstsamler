@@ -1,12 +1,14 @@
 # Tekstsamler
 
-Android-app (Samsung Galaxy S25 m.fl., Android 11+) der henter al tekst fra en
-hjemmeside og samler den side for side i ét Word-dokument.
+Android-app (Samsung Galaxy S25 m.fl., Android 11+) der henter al tekst fra et
+eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. website
+(teksten side for side).
 
-- Skriv adressen, vælg højst antal sider (standard 1000) og tryk **Start**.
+- Tilføj websites, giv evt. zip-filen et navn, vælg højst antal sider pr. website
+  (standard 1000) og tryk **Start**.
 - Kører i baggrunden – du kan slukke skærmen. **Stop og gem** gemmer det hentede indtil da.
-- Dokumentet gemmes i **Overførsler/Tekstsamler** og kan åbnes eller deles direkte fra appen.
-- Du kan også dele en side fra Chrome/Samsung Internet til Tekstsamler, så udfyldes adressen.
+- Zip-filen gemmes i **Overførsler/Tekstsamler** (med en oversigt.txt) og kan åbnes eller deles direkte fra appen.
+- Du kan også dele en side fra Chrome/Samsung Internet til Tekstsamler, så tilføjes den til listen.
 
 APK'en bygges automatisk af GitHub Actions ved hvert push og lægges under
 **Releases → nyeste → Tekstsamler.apk**.

@@ -9,6 +9,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.IBinder;
@@ -16,25 +17,38 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
-/** Kører gennemgangen i baggrunden, så den fortsætter når skærmen slukker. */
+/**
+ * Kører gennemgangen i baggrunden, så den fortsætter når skærmen slukker.
+ * Henter hvert website for sig og lægger ét Word-dokument pr. website i en zip-fil.
+ */
 public class CrawlService extends Service {
 
-    public static final String EXTRA_URL = "url";
+    public static final String EXTRA_URLS = "urls";
+    public static final String EXTRA_NAME = "name";
     public static final String EXTRA_MAX = "max";
     public static final String EXTRA_DELAY = "delay";
     public static final String EXTRA_KEEP_MENUS = "keepMenus";
-    public static final String DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    public static final String ZIP_MIME = "application/zip";
 
     private static final String CHANNEL = "crawl";
     private static final int NOTIF_ID = 1;
     private static final int DONE_ID = 2;
 
     private PowerManager.WakeLock wakeLock;
+    private Thread thread;
     private long lastNotify;
 
     @Override
@@ -53,7 +67,8 @@ public class CrawlService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        final String url = intent.getStringExtra(EXTRA_URL);
+        final ArrayList<String> urls = intent.getStringArrayListExtra(EXTRA_URLS);
+        final String name = intent.getStringExtra(EXTRA_NAME);
         final int max = intent.getIntExtra(EXTRA_MAX, 1000);
         final long delay = intent.getLongExtra(EXTRA_DELAY, 500);
         final boolean keepMenus = intent.getBooleanExtra(EXTRA_KEEP_MENUS, false);
@@ -62,52 +77,88 @@ public class CrawlService extends Service {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tekstsamler:crawl");
         wakeLock.acquire(6 * 60 * 60 * 1000L);
 
-        thread = new Thread(() -> run(url, max, delay, keepMenus), "crawler");
+        thread = new Thread(() -> run(urls == null ? new ArrayList<>() : urls, name, max, delay, keepMenus), "crawler");
         thread.start();
         return START_NOT_STICKY;
     }
 
-    private Thread thread;
+    private void run(ArrayList<String> urls, String fileName, int max, long delay, boolean keepMenus) {
+        ContentResolver cr = getContentResolver();
+        Uri uri = null;
+        int docs = 0, totalPages = 0;
+        StringBuilder summary = new StringBuilder();
+        summary.append("Tekstsamling hentet ")
+               .append(new SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.ROOT).format(new Date()))
+               .append("\nHøjst ").append(max).append(" sider pr. website\n\n");
 
-    private void run(String url, int max, long delay, boolean keepMenus) {
-        Crawler.Result result = null;
         try {
-            CrawlState.log("Henter " + url);
-            result = new Crawler(max, delay, keepMenus).crawl(url, new Crawler.Listener() {
-                @Override public void onPage(int n, Crawler.Page p) {
-                    CrawlState.count = n;
-                    CrawlState.status = "Side " + n + " af højst " + max;
-                    CrawlState.log("[" + n + "] " + p.title);
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - lastNotify > 1000) {
-                        lastNotify = now;
-                        notifyManager().notify(NOTIF_ID, notification(n + " sider hentet", n, max, false));
+            uri = createDownload(cr, fileName);
+            try (OutputStream os = cr.openOutputStream(uri);
+                 ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(os))) {
+
+                Set<String> usedNames = new HashSet<>();
+                for (int s = 0; s < urls.size(); s++) {
+                    String url = urls.get(s);
+                    if (CrawlState.cancelRequested) {
+                        summary.append("–  ").append(url).append(": ikke hentet (stoppet)\n");
+                        continue;
+                    }
+                    CrawlState.siteIndex = s + 1;
+                    CrawlState.count = 0;
+                    CrawlState.status = "Website " + (s + 1) + " af " + urls.size() + ": " + url;
+                    CrawlState.log("=== Website " + (s + 1) + " af " + urls.size() + ": " + url);
+                    lastNotify = 0;
+                    final int siteNo = s + 1;
+                    try {
+                        Crawler.Result r = new Crawler(max, delay, keepMenus).crawl(url, listener(siteNo, urls.size(), max));
+                        if (r.pages.isEmpty()) {
+                            summary.append("–  ").append(url).append(": ingen tekst fundet\n");
+                            CrawlState.log("Ingen tekst fundet på " + url);
+                            continue;
+                        }
+                        String entry = uniqueName(safeName(Crawler.siteKey(r.startUrl)), usedNames) + ".docx";
+                        ByteArrayOutputStream doc = new ByteArrayOutputStream();
+                        DocxWriter.write(doc, r.startUrl, r.pages);
+                        zip.putNextEntry(new ZipEntry(entry));
+                        doc.writeTo(zip);
+                        zip.closeEntry();
+                        docs++;
+                        totalPages += r.pages.size();
+                        summary.append("✓  ").append(entry).append(": ").append(r.pages.size()).append(" sider fra ").append(r.startUrl);
+                        if (r.notFetched > 0) summary.append(" (grænsen blev nået)");
+                        summary.append('\n');
+                        CrawlState.log("Gemt: " + entry + " (" + r.pages.size() + " sider)");
+                    } catch (Throwable e) {
+                        summary.append("✗  ").append(url).append(": fejl – ").append(e.getMessage()).append('\n');
+                        CrawlState.log("Fejl på " + url + ": " + e.getMessage());
                     }
                 }
-                @Override public void onLog(String m) { CrawlState.log(m); }
-                @Override public boolean isCancelled() { return CrawlState.cancelRequested; }
-            });
-        } catch (Throwable e) {
-            CrawlState.status = "Fejl: " + e.getMessage();
-            CrawlState.log("Fejl: " + e);
-        }
+                zip.putNextEntry(new ZipEntry("oversigt.txt"));
+                zip.write(summary.toString().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
 
-        if (result != null && !result.pages.isEmpty()) {
-            try {
-                CrawlState.status = "Gemmer dokument …";
-                save(result);
-                String msg = result.pages.size() + " sider gemt i Overførsler/Tekstsamler/" + CrawlState.resultName;
+            if (docs == 0) {
+                cr.delete(uri, null, null);
+                CrawlState.status = "Ingen tekst blev fundet – der er ikke gemt nogen fil.";
+            } else {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(uri, v, null, null);
+                CrawlState.resultUri = uri;
+                CrawlState.resultName = displayName(cr, uri, fileName);
+                String msg = docs + (docs == 1 ? " dokument" : " dokumenter") + " (" + totalPages + " sider) gemt i Overførsler/Tekstsamler/" + CrawlState.resultName;
                 if (CrawlState.cancelRequested) msg = "Stoppet – " + msg;
-                else if (result.notFetched > 0) msg += " (grænsen på " + max + " sider blev nået)";
                 CrawlState.status = msg;
                 CrawlState.log(msg);
                 doneNotification(msg);
-            } catch (Throwable e) {
-                CrawlState.status = "Kunne ikke gemme: " + e.getMessage();
-                CrawlState.log("Kunne ikke gemme: " + e);
             }
-        } else if (result != null) {
-            CrawlState.status = "Ingen sider med tekst blev fundet.";
+        } catch (Throwable e) {
+            CrawlState.status = "Kunne ikke gemme: " + e.getMessage();
+            CrawlState.log("Kunne ikke gemme: " + e);
+            if (uri != null && docs == 0) {
+                try { cr.delete(uri, null, null); } catch (Exception ignored) { }
+            }
         }
 
         CrawlState.running = false;
@@ -116,25 +167,52 @@ public class CrawlService extends Service {
         stopSelf();
     }
 
-    private void save(Crawler.Result result) throws Exception {
-        String host = Crawler.siteKey(result.startUrl).replace(':', '_');
-        String name = "tekst_" + host + "_" + new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.ROOT).format(new Date()) + ".docx";
-        ContentResolver cr = getContentResolver();
+    private Crawler.Listener listener(int siteNo, int siteCount, int max) {
+        return new Crawler.Listener() {
+            @Override public void onPage(int n, Crawler.Page p) {
+                CrawlState.count = n;
+                CrawlState.status = "Website " + siteNo + " af " + siteCount + " – side " + n + " af højst " + max;
+                CrawlState.log("[" + n + "] " + p.title);
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastNotify > 1000) {
+                    lastNotify = now;
+                    notifyManager().notify(NOTIF_ID, notification(
+                            "Website " + siteNo + " af " + siteCount + ": " + n + " sider", n, max, false));
+                }
+            }
+            @Override public void onLog(String m) { CrawlState.log(m); }
+            @Override public boolean isCancelled() { return CrawlState.cancelRequested; }
+        };
+    }
+
+    private Uri createDownload(ContentResolver cr, String fileName) {
         ContentValues v = new ContentValues();
-        v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-        v.put(MediaStore.Downloads.MIME_TYPE, DOCX_MIME);
+        v.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+        v.put(MediaStore.Downloads.MIME_TYPE, ZIP_MIME);
         v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Tekstsamler");
         v.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         if (uri == null) throw new IllegalStateException("Kunne ikke oprette fil i Overførsler");
-        try (OutputStream os = cr.openOutputStream(uri)) {
-            DocxWriter.write(os, result.startUrl, result.pages);
-        }
-        v.clear();
-        v.put(MediaStore.Downloads.IS_PENDING, 0);
-        cr.update(uri, v, null, null);
-        CrawlState.resultUri = uri;
-        CrawlState.resultName = name;
+        return uri;
+    }
+
+    /** Android tilføjer selv " (1)" hvis navnet findes i forvejen – vis det rigtige navn. */
+    private static String displayName(ContentResolver cr, Uri uri, String fallback) {
+        try (Cursor c = cr.query(uri, new String[]{MediaStore.Downloads.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        return fallback;
+    }
+
+    static String safeName(String s) {
+        String n = s.replaceAll("[^\\p{L}\\p{N} ._-]+", "_").trim();
+        return n.isEmpty() ? "website" : n;
+    }
+
+    private static String uniqueName(String base, Set<String> used) {
+        String n = base;
+        for (int i = 2; !used.add(n.toLowerCase(Locale.ROOT)); i++) n = base + "_" + i;
+        return n;
     }
 
     /** Android 15 stopper datasynk-tjenester efter 6 timer – vi gemmer det hentede. */

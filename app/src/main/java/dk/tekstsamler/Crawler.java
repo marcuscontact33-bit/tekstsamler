@@ -101,7 +101,7 @@ public class Crawler {
         }
     }
 
-    static String siteKey(String url) {
+    public static String siteKey(String url) {
         try {
             URI u = new URI(url);
             String h = u.getHost().toLowerCase(Locale.ROOT);
