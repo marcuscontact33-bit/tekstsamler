@@ -104,22 +104,51 @@ public class Crawler {
     /** Hent kun sider under start-adressens sti, fx forum.dk/biler/. */
     public Crawler onlyUnderPath(boolean on) { this.onlyUnderPath = on; return this; }
 
-    /**
-     * Afsnittet en adresse hører til: stien uden selve siden, højst 2 niveauer.
-     * /annonce/12345 → "annonce", /forum/biler/traad-1 → "forum/biler", /om-os → "" (forside og løse sider).
-     */
-    public static String sectionOf(String url) {
+    /** Mapperne en side ligger i: /forum/biler/traad-1 → [forum, biler]; /bog_1/index.html → [] . */
+    static List<String> dirParts(String url) {
+        List<String> parts = new ArrayList<>();
         try {
             String path = new URI(url).getPath();
-            if (path == null) return "";
-            List<String> parts = new ArrayList<>();
-            for (String p : path.split("/")) if (!p.isEmpty()) parts.add(p);
-            if (parts.size() <= 1) return "";
-            List<String> dir = parts.subList(0, Math.min(2, parts.size() - 1));
-            return String.join("/", dir).toLowerCase(Locale.ROOT);
+            if (path == null) return parts;
+            for (String p : path.split("/")) if (!p.isEmpty()) parts.add(p.toLowerCase(Locale.ROOT));
         } catch (Exception e) {
-            return "";
+            return parts;
         }
+        if (!parts.isEmpty() && parts.get(parts.size() - 1).contains(".")) parts.remove(parts.size() - 1); // index.html o.l.
+        if (!parts.isEmpty()) parts.remove(parts.size() - 1); // selve siden
+        return parts;
+    }
+
+    /** Undermapper set under hver topmappe (højst MAX_SUB+1 gemmes). Kun brugt i koordinator-tråden. */
+    private final Map<String, Set<String>> children = new HashMap<>();
+    private static final int MAX_SUB = 20;
+
+    private void register(String url) {
+        List<String> d = dirParts(url);
+        if (d.size() < 2) return;
+        Set<String> c = children.computeIfAbsent(d.get(0), k -> new HashSet<>());
+        if (c.size() <= MAX_SUB) c.add(d.get(1));
+    }
+
+    /**
+     * Afsnittet en adresse hører til. /annonce/123 → "annonce", /forum/biler/traad-1 → "forum/biler".
+     * Har en topmappe rigtig mange undermapper (fx /tag/love/, /tag/humor/ …), er topmappen ét afsnit.
+     * Sider direkte i roden (/om-os) → "" (forside og løse sider).
+     */
+    String sectionOf(String url) {
+        List<String> d = dirParts(url);
+        if (d.isEmpty()) return "";
+        if (d.size() == 1) return d.get(0);
+        Set<String> c = children.get(d.get(0));
+        return c != null && c.size() > MAX_SUB ? d.get(0) : d.get(0) + "/" + d.get(1);
+    }
+
+    /** Endelig afsnitsnøgle: et afsnit på 2 niveauer lægges sammen med topmappen, hvis den fik for mange undermapper. */
+    private String finalSection(String key) {
+        int slash = key.indexOf('/');
+        if (slash < 0) return key;
+        Set<String> c = children.get(key.substring(0, slash));
+        return c != null && c.size() > MAX_SUB ? key.substring(0, slash) : key;
     }
 
     /** Stien appen skal holde sig under, ud fra start-adressen ("/biler"), eller null. */
@@ -320,11 +349,11 @@ public class Crawler {
         List<Block> blocks;
         List<String> links;
         final String section;
-        Fetched(String url, long order) { this.url = url; this.order = order; this.section = sectionOf(url); }
+        Fetched(String url, long order, String section) { this.url = url; this.order = order; this.section = section; }
     }
 
-    private Fetched fetch(String url, long order, String site, String prefix) {
-        Fetched f = new Fetched(url, order);
+    private Fetched fetch(String url, long order, String section, String site, String prefix) {
+        Fetched f = new Fetched(url, order, section);
         try {
             Connection.Response r;
             try {
@@ -408,12 +437,13 @@ public class Crawler {
         queue.add(n0);
         seen.add(n0);
         order.put(n0, nextOrder++);
+        register(n0);
         // Sider fra sitemap hentes til sidst, så rækkefølgen følger sitets egne links
         Deque<String> sitemap = new ArrayDeque<>(sitemapUrls(startUrl, robots, l));
 
         List<Fetched> done = new ArrayList<>();
         Map<String, Integer> taken = new HashMap<>();            // afsnit → sider hentet eller i gang
-        Map<String, int[]> sections = new java.util.LinkedHashMap<>(); // afsnit → {hentet, sprunget over}
+        Map<String, int[]> sections = new java.util.LinkedHashMap<>(); // afsnit → {-, sprunget over}
         Set<String> fingerprints = new HashSet<>();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         ExecutorCompletionService<Fetched> ecs = new ExecutorCompletionService<>(pool);
@@ -427,6 +457,7 @@ public class Crawler {
                         String n = normalize(sitemap.poll());
                         if (n != null && !seen.contains(n) && isPageOnSite(n, site) && underPrefix(n, prefix)) {
                             seen.add(n);
+                            register(n);
                             if (sectionFull(n, taken, sections)) continue;
                             order.put(n, nextOrder++);
                             queue.add(n);
@@ -440,8 +471,9 @@ public class Crawler {
                     }
                     if (sectionFull(url, taken, sections)) continue;
                     final long ord = order.get(url);
-                    taken.merge(sectionOf(url), 1, Integer::sum);
-                    ecs.submit(() -> fetch(url, ord, site, prefix));
+                    final String sec = sectionOf(url);
+                    taken.merge(sec, 1, Integer::sum);
+                    ecs.submit(() -> fetch(url, ord, sec, site, prefix));
                     inFlight++;
                 }
                 if (inFlight == 0) break; // intet mere at hente (eller grænsen er nået)
@@ -459,6 +491,7 @@ public class Crawler {
                 for (String n : f.links) {
                     if (!seen.contains(n)) {
                         seen.add(n);
+                        register(n);
                         if (sectionFull(n, taken, sections)) continue;
                         if (queue.size() >= MAX_QUEUE) continue;
                         order.put(n, nextOrder++);
@@ -470,7 +503,6 @@ public class Crawler {
                     continue; // samme indhold under en anden adresse
                 }
                 done.add(f);
-                sections.computeIfAbsent(f.section, k -> new int[2])[0]++;
                 l.onPage(done.size(), new Page(f.finalUrl, f.title, f.blocks, f.section));
             }
         } finally {
@@ -480,7 +512,17 @@ public class Crawler {
         // Sorter siderne i den rækkefølge de blev fundet, så dokumentet følger sitets opbygning
         done.sort((a, b) -> Long.compare(a.order, b.order));
         List<Page> pages = new ArrayList<>(done.size());
-        for (Fetched f : done) pages.add(new Page(f.finalUrl, f.title, f.blocks, f.section));
+        // Endelige afsnit (nu hvor vi ved, hvilke mapper der har mange undermapper)
+        Map<String, int[]> finalSections = new java.util.LinkedHashMap<>();
+        for (Fetched f : done) {
+            String sec = finalSection(f.section);
+            finalSections.computeIfAbsent(sec, k -> new int[2])[0]++;
+            pages.add(new Page(f.finalUrl, f.title, f.blocks, sec));
+        }
+        for (Map.Entry<String, int[]> e : sections.entrySet()) {
+            finalSections.computeIfAbsent(finalSection(e.getKey()), k -> new int[2])[1] += e.getValue()[1];
+        }
+        sections = finalSections;
         boolean limitReached = done.size() >= maxPages && (!queue.isEmpty() || !sitemap.isEmpty());
         int skippedBySection = 0;
         for (int[] c : sections.values()) skippedBySection += c[1];

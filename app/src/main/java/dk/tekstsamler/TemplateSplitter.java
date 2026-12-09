@@ -75,13 +75,27 @@ public class TemplateSplitter {
         return text.toLowerCase(Locale.ROOT).replaceAll("[\\s\\u00a0]+", " ").trim();
     }
 
-    private static double jaccard(Set<String> a, Set<String> b) {
+    /**
+     * Hvor ens to sæt skabelontekst er (0..1). Tekst der kendetegner en sidetype (står på en del af siderne)
+     * vægter mest. Tekst der står på næsten alle sider (sidehoved, sidefod) eller kun på få sider
+     * (fx "På lager (19 stk.)" eller et kategorinavn) vægter lidt, så den hverken samler eller deler skabeloner.
+     */
+    private static double similarity(Set<String> a, Set<String> b, Map<String, Double> weight) {
         if (a.isEmpty() && b.isEmpty()) return 1;
-        int inter = 0;
-        for (String x : a) if (b.contains(x)) inter++;
-        int union = a.size() + b.size() - inter;
-        return union == 0 ? 0 : inter / (double) union;
+        double inter = 0, union = 0;
+        for (String x : a) {
+            double w = weight.getOrDefault(x, MIN_WEIGHT);
+            union += w;
+            if (b.contains(x)) inter += w;
+        }
+        for (String x : b) if (!a.contains(x)) union += weight.getOrDefault(x, MIN_WEIGHT);
+        return union == 0 ? 1 : inter / union;
     }
+
+    private static final double MIN_WEIGHT = 0.05;
+
+    private static final double SAME_TEMPLATE = 0.6;  // mindst så ens for at være samme skabelon
+    private static final double SMALL_ATTACH = 0.4;   // små grupper (1-2 sider) lægges til den mest ens skabelon
 
     /** Returnerer null hvis der er for få sider til at se, hvad der går igen. */
     public static Result split(List<Crawler.Page> pages) {
@@ -106,6 +120,12 @@ public class TemplateSplitter {
             pageKeys.add(keys);
         }
 
+        Map<String, Double> weight = new HashMap<>();
+        for (Map.Entry<String, Integer> e : pageCounts.entrySet()) {
+            double share = e.getValue() / (double) pages.size();
+            weight.put(e.getKey(), Math.max(MIN_WEIGHT, Math.min(share, 1 - share)));
+        }
+
         // 2. Saml sider med (næsten) samme skabelontekst
         List<Layout> layouts = new ArrayList<>();
         int[] layoutIdx = new int[pages.size()];
@@ -117,9 +137,9 @@ public class TemplateSplitter {
                 if (!blocks.get(j).visitor && pageCounts.getOrDefault(k, 0) >= threshold) sig.add(k);
             }
             int best = -1;
-            double bestSim = 0.5; // mindst 50 % ens skabelontekst
+            double bestSim = SAME_TEMPLATE;
             for (int l = 0; l < layouts.size(); l++) {
-                double sim = jaccard(sig, layouts.get(l).signature);
+                double sim = similarity(sig, layouts.get(l).signature, weight);
                 if (sim >= bestSim) { bestSim = sim; best = l; }
             }
             if (best < 0) {
@@ -128,6 +148,29 @@ public class TemplateSplitter {
             }
             layoutIdx[i] = best;
         }
+
+        // Små grupper (1-2 sider) lægges til den skabelon de ligner mest, hvis de ligner nok
+        int[] size = new int[layouts.size()];
+        for (int i = 0; i < pages.size(); i++) size[layoutIdx[i]]++;
+        int[] moveTo = new int[layouts.size()];
+        for (int l = 0; l < layouts.size(); l++) {
+            moveTo[l] = l;
+            if (size[l] > 2) continue;
+            double bestSim = SMALL_ATTACH;
+            for (int o = 0; o < layouts.size(); o++) {
+                if (o == l || size[o] <= 2) continue;
+                double sim = similarity(layouts.get(l).signature, layouts.get(o).signature, weight);
+                if (sim >= bestSim) { bestSim = sim; moveTo[l] = o; }
+            }
+        }
+        // Fjern tomme grupper og omnummerér
+        List<Layout> kept = new ArrayList<>();
+        int[] newIdx = new int[layouts.size()];
+        for (int l = 0; l < layouts.size(); l++) {
+            if (moveTo[l] == l) { newIdx[l] = kept.size(); kept.add(layouts.get(l)); }
+        }
+        for (int i = 0; i < pages.size(); i++) layoutIdx[i] = newIdx[moveTo[layoutIdx[i]]];
+        layouts = kept;
 
         // 3. Hvilken tekst er skabelon i hver gruppe? (går igen på tværs af sitet, eller på mindst halvdelen af gruppens sider)
         List<Set<String>> layoutTemplateKeys = new ArrayList<>();
