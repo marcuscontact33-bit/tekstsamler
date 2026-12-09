@@ -18,8 +18,15 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Gennemgår en hjemmeside og henter teksten fra hver side.
@@ -75,12 +82,19 @@ public class Crawler {
     private final int maxPages;
     private final long delayMs;
     private final boolean keepMenus;
+    private final int threads;
     private final int timeoutMs = 20000;
 
     public Crawler(int maxPages, long delayMs, boolean keepMenus) {
+        this(maxPages, delayMs, keepMenus, 1);
+    }
+
+    /** @param threads antal sider der hentes samtidig fra samme website */
+    public Crawler(int maxPages, long delayMs, boolean keepMenus, int threads) {
         this.maxPages = maxPages;
         this.delayMs = delayMs;
         this.keepMenus = keepMenus;
+        this.threads = Math.max(1, threads);
     }
 
     // ---------------------------------------------------------------- URL'er
@@ -234,6 +248,71 @@ public class Crawler {
         return urls;
     }
 
+    /** Resultatet af at hente én side (laves i en arbejdstråd). */
+    private static class Fetched {
+        final String url;
+        final long order;          // rækkefølge siden blev fundet i
+        String skip;               // besked hvis siden springes over
+        String finalUrl, title;
+        List<Block> blocks;
+        List<String> links;
+        Fetched(String url, long order) { this.url = url; this.order = order; }
+    }
+
+    private Fetched fetch(String url, long order, String site) {
+        Fetched f = new Fetched(url, order);
+        try {
+            Connection.Response r;
+            try {
+                r = get(url, false);
+            } catch (org.jsoup.UnsupportedMimeTypeException e) {
+                f.skip = ""; // ikke en webside – stille
+                return f;
+            } catch (Exception e) {
+                f.skip = "Fejl: " + url + " (" + e.getMessage() + ")";
+                return f;
+            }
+            if (r.statusCode() == 429 || r.statusCode() == 503) {
+                // Serveren beder os sætte farten ned – vent og prøv én gang til
+                Thread.sleep(3000 + delayMs * 4);
+                r = get(url, false);
+            }
+            if (r.statusCode() != 200) {
+                f.skip = r.statusCode() + ": " + url;
+                return f;
+            }
+            String finalUrl = normalize(r.url().toString());
+            if (finalUrl == null || !siteKey(finalUrl).equals(site)) {
+                f.skip = "";
+                return f;
+            }
+            Document doc = r.parse();
+            String title = doc.title().trim();
+            if (title.isEmpty()) {
+                Element h1 = doc.selectFirst("h1");
+                title = h1 != null && !h1.text().isEmpty() ? h1.text() : finalUrl;
+            }
+            List<String> links = new ArrayList<>();
+            for (Element a : doc.select("a[href]")) {
+                String href = a.attr("href").trim();
+                if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
+                String n = normalize(a.absUrl("href"));
+                if (n != null && isPageOnSite(n, site)) links.add(n);
+            }
+            f.finalUrl = finalUrl;
+            f.title = title;
+            f.links = links;
+            f.blocks = extract(doc, keepMenus);
+        } catch (Throwable e) {
+            f.skip = "Fejl: " + url + " (" + e.getMessage() + ")";
+        } finally {
+            if (delayMs > 0) {
+                try { Thread.sleep(delayMs); } catch (InterruptedException ignored) { }
+            }
+        }
+        return f;
+    }
+
     public Result crawl(String startUrl, Listener l) throws Exception {
         if (!startUrl.contains("://")) startUrl = "https://" + startUrl;
 
@@ -245,7 +324,7 @@ public class Crawler {
             first = get("http://" + startUrl.substring(8), false); // prøv uden https
         }
         startUrl = first.url().toString();
-        String site = siteKey(startUrl);
+        final String site = siteKey(startUrl);
 
         Robots robots;
         try {
@@ -257,74 +336,76 @@ public class Crawler {
 
         Deque<String> queue = new ArrayDeque<>();
         Set<String> seen = new HashSet<>();
+        Map<String, Long> order = new HashMap<>();
+        long nextOrder = 0;
         String n0 = normalize(startUrl);
         queue.add(n0);
         seen.add(n0);
+        order.put(n0, nextOrder++);
         // Sider fra sitemap hentes til sidst, så rækkefølgen følger sitets egne links
         Deque<String> sitemap = new ArrayDeque<>(sitemapUrls(startUrl, robots, l));
 
-        List<Page> pages = new ArrayList<>();
+        List<Fetched> done = new ArrayList<>();
         Set<String> fingerprints = new HashSet<>();
-
-        while ((!queue.isEmpty() || !sitemap.isEmpty()) && pages.size() < maxPages && !l.isCancelled()) {
-            if (queue.isEmpty()) {
-                String n = normalize(sitemap.poll());
-                if (n != null && !seen.contains(n) && isPageOnSite(n, site)) {
-                    seen.add(n);
-                    queue.add(n);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        ExecutorCompletionService<Fetched> ecs = new ExecutorCompletionService<>(pool);
+        int inFlight = 0;
+        try {
+            while (!l.isCancelled()) {
+                // Fyld arbejdstrådene op med nye sider
+                while (inFlight < threads && done.size() + inFlight < maxPages) {
+                    if (queue.isEmpty()) {
+                        if (sitemap.isEmpty() || inFlight > 0) break; // vent på links fra igangværende sider først
+                        String n = normalize(sitemap.poll());
+                        if (n != null && !seen.contains(n) && isPageOnSite(n, site)) {
+                            seen.add(n);
+                            order.put(n, nextOrder++);
+                            queue.add(n);
+                        }
+                        continue;
+                    }
+                    String url = queue.poll();
+                    if (!robots.allowed(url)) {
+                        l.onLog("Spring over (robots.txt): " + url);
+                        continue;
+                    }
+                    final long ord = order.get(url);
+                    ecs.submit(() -> fetch(url, ord, site));
+                    inFlight++;
                 }
-                continue;
-            }
-            String url = queue.poll();
-            if (!robots.allowed(url)) {
-                l.onLog("Spring over (robots.txt): " + url);
-                continue;
-            }
-            Connection.Response r;
-            try {
-                r = get(url, false);
-            } catch (org.jsoup.UnsupportedMimeTypeException e) {
-                continue; // ikke en webside
-            } catch (Exception e) {
-                l.onLog("Fejl: " + url + " (" + e.getMessage() + ")");
-                continue;
-            } finally {
-                if (delayMs > 0) Thread.sleep(delayMs);
-            }
-            if (r.statusCode() != 200) {
-                l.onLog(r.statusCode() + ": " + url);
-                continue;
-            }
-            String finalUrl = normalize(r.url().toString());
-            if (finalUrl == null || !siteKey(finalUrl).equals(site)) continue;
-            seen.add(finalUrl);
+                if (inFlight == 0) break; // intet mere at hente (eller grænsen er nået)
 
-            Document doc = r.parse();
-            String title = doc.title().trim();
-            if (title.isEmpty()) {
-                Element h1 = doc.selectFirst("h1");
-                title = h1 != null && !h1.text().isEmpty() ? h1.text() : finalUrl;
-            }
-            for (Element a : doc.select("a[href]")) {
-                String href = a.attr("href").trim();
-                if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
-                String n = normalize(a.absUrl("href"));
-                if (n != null && !seen.contains(n) && isPageOnSite(n, site)) {
-                    seen.add(n);
-                    queue.add(n);
+                Future<Fetched> fut = ecs.poll(300, TimeUnit.MILLISECONDS);
+                if (fut == null) continue;
+                inFlight--;
+                Fetched f = fut.get();
+                if (f.skip != null) {
+                    if (!f.skip.isEmpty()) l.onLog(f.skip);
+                    continue;
                 }
+                seen.add(f.finalUrl);
+                for (String n : f.links) {
+                    if (!seen.contains(n)) {
+                        seen.add(n);
+                        order.put(n, nextOrder++);
+                        queue.add(n);
+                    }
+                }
+                if (!fingerprints.add(fingerprint(f.blocks))) continue; // samme indhold under en anden adresse
+                if (done.size() >= maxPages) continue;
+                done.add(f);
+                l.onPage(done.size(), new Page(f.finalUrl, f.title, f.blocks));
             }
-
-            List<Block> blocks = extract(doc, keepMenus);
-            String fp = fingerprint(blocks);
-            if (!fingerprints.add(fp)) continue; // samme indhold under en anden adresse
-
-            Page p = new Page(finalUrl, title, blocks);
-            pages.add(p);
-            l.onPage(pages.size(), p);
+        } finally {
+            pool.shutdownNow();
         }
-        int notFetched = queue.size();
-        return new Result(startUrl, pages, notFetched);
+
+        // Sorter siderne i den rækkefølge de blev fundet, så dokumentet følger sitets opbygning
+        done.sort((a, b) -> Long.compare(a.order, b.order));
+        List<Page> pages = new ArrayList<>(done.size());
+        for (Fetched f : done) pages.add(new Page(f.finalUrl, f.title, f.blocks));
+        boolean limitReached = done.size() >= maxPages && (!queue.isEmpty() || !sitemap.isEmpty());
+        return new Result(startUrl, pages, limitReached ? Math.max(1, queue.size()) : 0);
     }
 
     private static String fingerprint(List<Block> blocks) throws Exception {

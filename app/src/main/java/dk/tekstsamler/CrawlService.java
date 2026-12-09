@@ -25,8 +25,13 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -44,6 +49,8 @@ public class CrawlService extends Service {
     public static final String EXTRA_COUNT_WORDS = "countWords";
     public static final String EXTRA_SKIP_STOP = "skipStop";
     public static final String EXTRA_SPLIT_TEMPLATE = "splitTemplate";
+    public static final String EXTRA_THREADS = "threads";
+    public static final String EXTRA_PARALLEL_SITES = "parallelSites";
     public static final String ZIP_MIME = "application/zip";
 
     private static final String CHANNEL = "crawl";
@@ -71,116 +78,87 @@ public class CrawlService extends Service {
             return START_NOT_STICKY;
         }
         final ArrayList<String> urls = intent.getStringArrayListExtra(EXTRA_URLS);
-        final String name = intent.getStringExtra(EXTRA_NAME);
-        final int max = intent.getIntExtra(EXTRA_MAX, 1000);
-        final long delay = intent.getLongExtra(EXTRA_DELAY, 500);
-        final boolean keepMenus = intent.getBooleanExtra(EXTRA_KEEP_MENUS, false);
-        final boolean countWords = intent.getBooleanExtra(EXTRA_COUNT_WORDS, true);
-        final boolean skipStop = intent.getBooleanExtra(EXTRA_SKIP_STOP, true);
-        final boolean splitTemplate = intent.getBooleanExtra(EXTRA_SPLIT_TEMPLATE, true);
+        final Options o = new Options();
+        o.fileName = intent.getStringExtra(EXTRA_NAME);
+        o.max = intent.getIntExtra(EXTRA_MAX, 1000);
+        o.delay = intent.getLongExtra(EXTRA_DELAY, 500);
+        o.keepMenus = intent.getBooleanExtra(EXTRA_KEEP_MENUS, false);
+        o.countWords = intent.getBooleanExtra(EXTRA_COUNT_WORDS, true);
+        o.skipStop = intent.getBooleanExtra(EXTRA_SKIP_STOP, true);
+        o.splitTemplate = intent.getBooleanExtra(EXTRA_SPLIT_TEMPLATE, true);
+        o.threads = intent.getIntExtra(EXTRA_THREADS, 4);
+        o.parallelSites = intent.getIntExtra(EXTRA_PARALLEL_SITES, 2);
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tekstsamler:crawl");
         wakeLock.acquire(6 * 60 * 60 * 1000L);
 
-        thread = new Thread(() -> run(urls == null ? new ArrayList<>() : urls, name, max, delay, keepMenus, countWords, skipStop, splitTemplate), "crawler");
+        thread = new Thread(() -> run(urls == null ? new ArrayList<>() : urls, o), "crawler");
         thread.start();
         return START_NOT_STICKY;
     }
 
-    private void run(ArrayList<String> urls, String fileName, int max, long delay, boolean keepMenus,
-                     boolean countWords, boolean skipStop, boolean splitTemplate) {
-        WordCounter allWords = new WordCounter();
+    private static class Options {
+        String fileName;
+        int max, threads, parallelSites;
+        long delay;
+        boolean keepMenus, countWords, skipStop, splitTemplate;
+    }
+
+    /** Fælles for alle websites i én kørsel. */
+    private class Job {
+        final Options o;
+        final ZipOutputStream zip;
+        final WordCounter allWords = new WordCounter();
+        final Set<String> usedNames = new HashSet<>();
+        final String[] summaries;
+        final AtomicInteger docs = new AtomicInteger(), pages = new AtomicInteger();
+        Job(Options o, ZipOutputStream zip, int sites) { this.o = o; this.zip = zip; this.summaries = new String[sites]; }
+    }
+
+    private void run(ArrayList<String> urls, Options o) {
         ContentResolver cr = getContentResolver();
         Uri uri = null;
-        int docs = 0, totalPages = 0;
+        Job job = null;
         StringBuilder summary = new StringBuilder();
         summary.append("Tekstsamling hentet ")
                .append(new SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.ROOT).format(new Date()))
-               .append("\nHøjst ").append(max).append(" sider pr. website\n\n");
+               .append("\nHøjst ").append(o.max).append(" sider pr. website\n\n");
 
         try {
-            uri = createDownload(cr, fileName);
+            uri = createDownload(cr, o.fileName);
             try (OutputStream os = cr.openOutputStream(uri);
                  ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(os))) {
+                job = new Job(o, zip, urls.size());
 
-                Set<String> usedNames = new HashSet<>();
+                // Flere websites på én gang
+                ExecutorService sitePool = Executors.newFixedThreadPool(Math.max(1, Math.min(o.parallelSites, urls.size())));
+                List<Future<?>> futures = new ArrayList<>();
                 for (int s = 0; s < urls.size(); s++) {
-                    String url = urls.get(s);
-                    if (CrawlState.cancelRequested) {
-                        summary.append("–  ").append(url).append(": ikke hentet (stoppet)\n");
-                        continue;
-                    }
-                    CrawlState.siteIndex = s + 1;
-                    CrawlState.count = 0;
-                    CrawlState.status = "Website " + (s + 1) + " af " + urls.size() + ": " + url;
-                    CrawlState.log("=== Website " + (s + 1) + " af " + urls.size() + ": " + url);
-                    lastNotify = 0;
-                    final int siteNo = s + 1;
-                    try {
-                        Crawler.Result r = new Crawler(max, delay, keepMenus).crawl(url, listener(siteNo, urls.size(), max));
-                        if (r.pages.isEmpty()) {
-                            summary.append("–  ").append(url).append(": ingen tekst fundet\n");
-                            CrawlState.log("Ingen tekst fundet på " + url);
-                            continue;
-                        }
-                        String base = uniqueName(safeName(Crawler.siteKey(r.startUrl)), usedNames);
-                        String entry = base + ".docx";
-                        TemplateSplitter.Result tpl = splitTemplate ? TemplateSplitter.split(r.pages) : null;
-                        java.util.List<Crawler.Page> pages = tpl != null ? tpl.pages : r.pages;
-                        if (tpl != null) {
-                            CrawlState.log("Skabelon: " + tpl.template.size() + " tekstblokke går igen på mindst "
-                                    + tpl.threshold + " sider (ca. " + tpl.templatePercent() + " % af teksten)");
-                        }
-                        WordCounter words = null;
-                        if (countWords) {
-                            words = new WordCounter();
-                            words.addPages(pages);
-                            allWords.addAll(words);
-                        }
-                        ByteArrayOutputStream doc = new ByteArrayOutputStream();
-                        DocxWriter.write(doc, r.startUrl, pages, words, skipStop, tpl);
-                        zip.putNextEntry(new ZipEntry(entry));
-                        doc.writeTo(zip);
-                        zip.closeEntry();
-                        if (words != null) {
-                            zip.putNextEntry(new ZipEntry(base + "_ordliste.csv"));
-                            zip.write(words.toCsv(skipStop));
-                            zip.closeEntry();
-                            CrawlState.log("Mest brugte ord: " + topWords(words, skipStop, 10));
-                        }
-                        docs++;
-                        totalPages += r.pages.size();
-                        summary.append("✓  ").append(entry).append(": ").append(r.pages.size()).append(" sider fra ").append(r.startUrl);
-                        if (r.notFetched > 0) summary.append(" (grænsen blev nået)");
-                        summary.append('\n');
-                        if (tpl != null) {
-                            summary.append("   Skabelon: ").append(tpl.template.size()).append(" tekstblokke, ca. ")
-                                   .append(tpl.templatePercent()).append(" % af teksten\n");
-                        }
-                        if (words != null) {
-                            summary.append("   ").append(words.total()).append(" ord, ").append(words.unique())
-                                   .append(" forskellige. Mest brugt: ").append(topWords(words, skipStop, 10)).append('\n');
-                        }
-                        CrawlState.log("Gemt: " + entry + " (" + r.pages.size() + " sider)");
-                    } catch (Throwable e) {
-                        summary.append("✗  ").append(url).append(": fejl – ").append(e.getMessage()).append('\n');
-                        CrawlState.log("Fejl på " + url + ": " + e.getMessage());
-                    }
+                    final int idx = s;
+                    final Job j = job;
+                    futures.add(sitePool.submit(() -> doSite(j, idx, urls.get(idx))));
                 }
-                if (countWords && docs > 1) {
+                for (Future<?> f : futures) {
+                    try { f.get(); } catch (Exception ignored) { }
+                }
+                sitePool.shutdown();
+
+                for (String line : job.summaries) if (line != null) summary.append(line);
+                if (o.countWords && job.docs.get() > 1) {
                     zip.putNextEntry(new ZipEntry("alle_websites_ordliste.csv"));
-                    zip.write(allWords.toCsv(skipStop));
+                    zip.write(job.allWords.toCsv(o.skipStop));
                     zip.closeEntry();
-                    summary.append("\nAlle websites samlet: ").append(allWords.total()).append(" ord, ")
-                           .append(allWords.unique()).append(" forskellige. Mest brugt: ")
-                           .append(topWords(allWords, skipStop, 10)).append('\n');
+                    summary.append("\nAlle websites samlet: ").append(job.allWords.total()).append(" ord, ")
+                           .append(job.allWords.unique()).append(" forskellige. Mest brugt: ")
+                           .append(topWords(job.allWords, o.skipStop, 10)).append('\n');
                 }
                 zip.putNextEntry(new ZipEntry("oversigt.txt"));
                 zip.write(summary.toString().getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
             }
 
+            int docs = job.docs.get();
             if (docs == 0) {
                 cr.delete(uri, null, null);
                 CrawlState.status = "Ingen tekst blev fundet – der er ikke gemt nogen fil.";
@@ -189,8 +167,9 @@ public class CrawlService extends Service {
                 v.put(MediaStore.Downloads.IS_PENDING, 0);
                 cr.update(uri, v, null, null);
                 CrawlState.resultUri = uri;
-                CrawlState.resultName = displayName(cr, uri, fileName);
-                String msg = docs + (docs == 1 ? " dokument" : " dokumenter") + " (" + totalPages + " sider) gemt i Overførsler/Tekstsamler/" + CrawlState.resultName;
+                CrawlState.resultName = displayName(cr, uri, o.fileName);
+                String msg = docs + (docs == 1 ? " dokument" : " dokumenter") + " (" + job.pages.get()
+                        + " sider) gemt i Overførsler/Tekstsamler/" + CrawlState.resultName;
                 if (CrawlState.cancelRequested) msg = "Stoppet – " + msg;
                 CrawlState.status = msg;
                 CrawlState.log(msg);
@@ -199,7 +178,7 @@ public class CrawlService extends Service {
         } catch (Throwable e) {
             CrawlState.status = "Kunne ikke gemme: " + e.getMessage();
             CrawlState.log("Kunne ikke gemme: " + e);
-            if (uri != null && docs == 0) {
+            if (uri != null && (job == null || job.docs.get() == 0)) {
                 try { cr.delete(uri, null, null); } catch (Exception ignored) { }
             }
         }
@@ -210,9 +189,79 @@ public class CrawlService extends Service {
         stopSelf();
     }
 
+    /** Henter ét website og lægger dokument + ordliste i zip-filen. Kører i sin egen tråd. */
+    private void doSite(Job job, int idx, String url) {
+        Options o = job.o;
+        String label = url.replaceFirst("^https?://", "");
+        if (CrawlState.cancelRequested) {
+            job.summaries[idx] = "–  " + url + ": ikke hentet (stoppet)\n";
+            CrawlState.siteFinished(label);
+            return;
+        }
+        CrawlState.siteStarted(label);
+        CrawlState.log("=== Starter " + label);
+        StringBuilder summary = new StringBuilder();
+        try {
+            Crawler.Result r = new Crawler(o.max, o.delay, o.keepMenus, o.threads).crawl(url, listener(label));
+            if (r.pages.isEmpty()) {
+                summary.append("–  ").append(url).append(": ingen tekst fundet\n");
+                CrawlState.log("Ingen tekst fundet på " + label);
+                return;
+            }
+            TemplateSplitter.Result tpl = o.splitTemplate ? TemplateSplitter.split(r.pages) : null;
+            List<Crawler.Page> pages = tpl != null ? tpl.pages : r.pages;
+            WordCounter words = null;
+            if (o.countWords) {
+                words = new WordCounter();
+                words.addPages(pages);
+            }
+            ByteArrayOutputStream doc = new ByteArrayOutputStream();
+            DocxWriter.write(doc, r.startUrl, pages, words, o.skipStop, tpl);
+
+            String entry;
+            synchronized (job) { // kun én tråd må skrive i zip-filen ad gangen
+                String base = uniqueName(safeName(Crawler.siteKey(r.startUrl)), job.usedNames);
+                entry = base + ".docx";
+                job.zip.putNextEntry(new ZipEntry(entry));
+                doc.writeTo(job.zip);
+                job.zip.closeEntry();
+                if (words != null) {
+                    job.zip.putNextEntry(new ZipEntry(base + "_ordliste.csv"));
+                    job.zip.write(words.toCsv(o.skipStop));
+                    job.zip.closeEntry();
+                    job.allWords.addAll(words);
+                }
+            }
+            job.docs.incrementAndGet();
+            job.pages.addAndGet(r.pages.size());
+
+            summary.append("✓  ").append(entry).append(": ").append(r.pages.size()).append(" sider fra ").append(r.startUrl);
+            if (r.notFetched > 0) summary.append(" (grænsen blev nået)");
+            summary.append('\n');
+            if (tpl != null) {
+                summary.append("   Skabelon: ").append(tpl.template.size()).append(" tekstblokke, ca. ")
+                       .append(tpl.templatePercent()).append(" % af teksten\n");
+                CrawlState.log(label + " – skabelon: " + tpl.template.size() + " tekstblokke (ca. "
+                        + tpl.templatePercent() + " % af teksten)");
+            }
+            if (words != null) {
+                summary.append("   ").append(words.total()).append(" ord, ").append(words.unique())
+                       .append(" forskellige. Mest brugt: ").append(topWords(words, o.skipStop, 10)).append('\n');
+                CrawlState.log(label + " – mest brugte ord: " + topWords(words, o.skipStop, 10));
+            }
+            CrawlState.log("Gemt: " + entry + " (" + r.pages.size() + " sider)");
+        } catch (Throwable e) {
+            summary.append("✗  ").append(url).append(": fejl – ").append(e.getMessage()).append('\n');
+            CrawlState.log("Fejl på " + label + ": " + e.getMessage());
+        } finally {
+            job.summaries[idx] = summary.toString();
+            CrawlState.siteFinished(label);
+        }
+    }
+
     private static String topWords(WordCounter words, boolean skipStop, int n) {
         StringBuilder sb = new StringBuilder();
-        java.util.List<WordCounter.Entry> list = words.sorted(skipStop);
+        List<WordCounter.Entry> list = words.sorted(skipStop);
         for (int i = 0; i < Math.min(n, list.size()); i++) {
             if (i > 0) sb.append(", ");
             sb.append(list.get(i).word).append(" (").append(list.get(i).count).append(')');
@@ -220,18 +269,19 @@ public class CrawlService extends Service {
         return sb.toString();
     }
 
-    private Crawler.Listener listener(int siteNo, int siteCount, int max) {
+    private Crawler.Listener listener(String label) {
         return new Crawler.Listener() {
             @Override public void onPage(int n, Crawler.Page p) {
-                CrawlState.count = n;
-                CrawlState.status = "Website " + siteNo + " af " + siteCount + " – side " + n + " af højst " + max;
-                CrawlState.log("[" + n + "] " + p.title);
+                CrawlState.sitePages(label, n);
+                CrawlState.log(label + " [" + n + "] " + p.title);
                 long now = SystemClock.elapsedRealtime();
-                if (now - lastNotify > 1000) {
+                synchronized (CrawlService.this) {
+                    if (now - lastNotify < 1000) return;
                     lastNotify = now;
-                    notifyManager().notify(NOTIF_ID, notification(
-                            "Website " + siteNo + " af " + siteCount + ": " + n + " sider", n, max, false));
                 }
+                String text = CrawlState.totalPages() + " sider hentet"
+                        + (CrawlState.siteCount > 1 ? " · " + CrawlState.sitesDone + "/" + CrawlState.siteCount + " websites færdige" : "");
+                notifyManager().notify(NOTIF_ID, notification(text, CrawlState.progress(), 1000, false));
             }
             @Override public void onLog(String m) { CrawlState.log(m); }
             @Override public boolean isCancelled() { return CrawlState.cancelRequested; }

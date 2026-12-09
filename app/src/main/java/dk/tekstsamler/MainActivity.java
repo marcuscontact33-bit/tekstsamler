@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
 
-    private EditText urlField, nameField, maxField, delayField;
+    private EditText urlField, nameField, maxField, delayField, threadsField, sitesField;
     private CheckBox keepMenus, countWords, skipStop, splitTemplate;
     private Button addButton, startButton, openButton, shareButton;
     private LinearLayout sitesList;
@@ -184,8 +184,14 @@ public class MainActivity extends Activity {
         if (max > 100000) max = 100000;
         long delay = Math.round(parseDouble(delayField.getText().toString(), 0.5) * 1000);
         if (delay < 0) delay = 0;
+        int threads = Math.max(1, Math.min(10, parseInt(threadsField.getText().toString(), 4)));
+        int parallelSites = Math.max(1, Math.min(8, parseInt(sitesField.getText().toString(), 3)));
+        threadsField.setText(String.valueOf(threads));
+        sitesField.setText(String.valueOf(parallelSites));
 
         prefs.edit().putString("max", String.valueOf(max))
+                .putString("threads", String.valueOf(threads))
+                .putString("parallelSites", String.valueOf(parallelSites))
                 .putString("delay", delayField.getText().toString())
                 .putBoolean("keepMenus", keepMenus.isChecked())
                 .putBoolean("countWords", countWords.isChecked())
@@ -199,6 +205,8 @@ public class MainActivity extends Activity {
                 .putExtra(CrawlService.EXTRA_NAME, name)
                 .putExtra(CrawlService.EXTRA_MAX, max)
                 .putExtra(CrawlService.EXTRA_DELAY, delay)
+                .putExtra(CrawlService.EXTRA_THREADS, threads)
+                .putExtra(CrawlService.EXTRA_PARALLEL_SITES, parallelSites)
                 .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked())
                 .putExtra(CrawlService.EXTRA_COUNT_WORDS, countWords.isChecked())
                 .putExtra(CrawlService.EXTRA_SKIP_STOP, skipStop.isChecked())
@@ -250,15 +258,18 @@ public class MainActivity extends Activity {
         nameField.setEnabled(!running);
         maxField.setEnabled(!running);
         delayField.setEnabled(!running);
+        threadsField.setEnabled(!running);
+        sitesField.setEnabled(!running);
         keepMenus.setEnabled(!running);
         countWords.setEnabled(!running);
         splitTemplate.setEnabled(!running);
         skipStop.setEnabled(!running && countWords.isChecked());
 
         progress.setVisibility(running ? View.VISIBLE : View.GONE);
-        progress.setMax(Math.max(CrawlState.max, 1));
-        progress.setProgress(CrawlState.count);
-        statusText.setText(CrawlState.status);
+        progress.setMax(1000);
+        progress.setProgress(CrawlState.progress());
+        String active = running ? CrawlState.activeText() : "";
+        statusText.setText(active.isEmpty() ? CrawlState.status : active);
 
         boolean hasResult = CrawlState.resultUri != null && !running;
         openButton.setVisibility(hasResult ? View.VISIBLE : View.GONE);
@@ -346,6 +357,23 @@ public class MainActivity extends Activity {
         row.addView(c2);
         row.setPadding(0, dp(12), 0, 0);
         root.addView(row);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout c3 = column(), c4 = column();
+        c3.addView(label("Sider samtidig pr. website (1-10)"));
+        threadsField = new EditText(this);
+        threadsField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        threadsField.setText(prefs.getString("threads", "4"));
+        c3.addView(threadsField);
+        c4.addView(label("Websites samtidig (1-8)"));
+        sitesField = new EditText(this);
+        sitesField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        sitesField.setText(prefs.getString("parallelSites", "3"));
+        c4.addView(sitesField);
+        row2.addView(c3);
+        row2.addView(c4);
+        root.addView(row2);
 
         keepMenus = new CheckBox(this);
         keepMenus.setText("Medtag menuer, sidehoved og sidefod");
