@@ -177,8 +177,13 @@ public class MainActivity extends Activity {
         prefs.edit().putString("sites", TextUtils.join("\n", sites)).apply();
     }
 
+    private final ArrayList<TextView> siteStatusViews = new ArrayList<>();
+    private final ArrayList<Button> siteButtons = new ArrayList<>();
+
     private void rebuildSites() {
         sitesList.removeAllViews();
+        siteStatusViews.clear();
+        siteButtons.clear();
         boolean running = CrawlState.running;
         for (int i = 0; i < sites.size(); i++) {
             final int idx = i;
@@ -193,16 +198,35 @@ public class MainActivity extends Activity {
             t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-            Button del = new Button(this, null, android.R.attr.borderlessButtonStyle);
-            del.setText("✕");
-            del.setContentDescription("Fjern " + sites.get(i));
-            del.setEnabled(!running);
-            del.setOnClickListener(v -> {
-                sites.remove(idx);
-                saveSites();
-                rebuildSites();
-            });
-            row.addView(del, new LinearLayout.LayoutParams(dp(48), dp(44)));
+            // Under hentning: status for websitet (venter / antal sider / færdig)
+            TextView st = new TextView(this);
+            st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            st.setPadding(dp(6), 0, dp(6), 0);
+            st.setVisibility(running ? View.VISIBLE : View.GONE);
+            row.addView(st);
+            siteStatusViews.add(st);
+
+            final String label = CrawlState.label(sites.get(i));
+            Button btn = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            if (running) {
+                btn.setText("Stop");
+                btn.setContentDescription("Stop hentning fra " + label);
+                btn.setOnClickListener(v -> {
+                    CrawlState.stopSite(label);
+                    refresh();
+                });
+                row.addView(btn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
+            } else {
+                btn.setText("✕");
+                btn.setContentDescription("Fjern " + sites.get(i));
+                btn.setOnClickListener(v -> {
+                    sites.remove(idx);
+                    saveSites();
+                    rebuildSites();
+                });
+                row.addView(btn, new LinearLayout.LayoutParams(dp(48), dp(44)));
+            }
+            siteButtons.add(btn);
             sitesList.addView(row);
         }
         sitesHeader.setText(sites.isEmpty()
@@ -311,7 +335,15 @@ public class MainActivity extends Activity {
             rebuildSites(); // slå ✕-knapper til/fra
             if (!running && CrawlState.resultUri != null) nameField.setText("");
         }
-        startButton.setText(running ? (CrawlState.cancelRequested ? "Stopper …" : "Stop og gem") : "Start");
+        if (running) {
+            for (int i = 0; i < siteStatusViews.size() && i < sites.size(); i++) {
+                String label = CrawlState.label(sites.get(i));
+                siteStatusViews.get(i).setText(CrawlState.siteStatus(label));
+                siteButtons.get(i).setEnabled(!CrawlState.isSiteStopped(label) && !CrawlState.isSiteFinished(label)
+                        && !CrawlState.cancelRequested);
+            }
+        }
+        startButton.setText(running ? (CrawlState.cancelRequested ? "Stopper …" : "Stop alle og gem") : "Start");
         startButton.setEnabled(!(running && CrawlState.cancelRequested));
         urlField.setEnabled(!running);
         addButton.setEnabled(!running);

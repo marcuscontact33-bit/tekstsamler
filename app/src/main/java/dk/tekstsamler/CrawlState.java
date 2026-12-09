@@ -21,6 +21,33 @@ public final class CrawlState {
 
     /** Websites der hentes lige nu → antal sider hentet. */
     private static final LinkedHashMap<String, Integer> ACTIVE = new LinkedHashMap<>();
+    /** Websites der er færdige (label → antal sider) og websites brugeren har stoppet. */
+    private static final java.util.HashMap<String, Integer> FINISHED = new java.util.HashMap<>();
+    private static final java.util.HashSet<String> STOPPED = new java.util.HashSet<>();
+
+    /** Navnet et website vises og styres under: adressen uden https://. */
+    public static String label(String url) {
+        return url.startsWith("https://") ? url.substring(8) : url.startsWith("http://") ? url.substring(7) : url;
+    }
+
+    /** Stop hentningen fra ét website – det hentede gemmes, de andre fortsætter. */
+    public static synchronized void stopSite(String label) {
+        STOPPED.add(label);
+        log("Stopper " + label + " – det hentede gemmes");
+    }
+
+    public static synchronized boolean isSiteStopped(String label) { return STOPPED.contains(label); }
+
+    public static synchronized boolean isSiteFinished(String label) { return FINISHED.containsKey(label); }
+
+    /** Kort status til listen på skærmen. */
+    public static synchronized String siteStatus(String label) {
+        boolean stopped = STOPPED.contains(label);
+        if (FINISHED.containsKey(label)) return (stopped ? "stoppet – " : "færdig – ") + FINISHED.get(label) + " sider";
+        Integer n = ACTIVE.get(label);
+        if (n != null) return stopped ? "stopper … " + n + " sider" : n + " sider";
+        return stopped ? "springes over" : "venter";
+    }
     private static int finishedPages;
 
     private static final ArrayDeque<String> LOG = new ArrayDeque<>();
@@ -53,6 +80,7 @@ public final class CrawlState {
     public static synchronized void siteFinished(String site) {
         Integer n = ACTIVE.remove(site);
         if (n != null) finishedPages += n;
+        FINISHED.put(site, n == null ? 0 : n);
         sitesDone++;
     }
 
@@ -85,6 +113,8 @@ public final class CrawlState {
     public static synchronized void reset(int maxPages, int sites) {
         LOG.clear();
         ACTIVE.clear();
+        FINISHED.clear();
+        STOPPED.clear();
         finishedPages = 0;
         running = true;
         cancelRequested = false;

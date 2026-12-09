@@ -230,8 +230,8 @@ public class CrawlService extends Service {
     /** Henter ét website og lægger dokument + ordliste i zip-filen. Kører i sin egen tråd. */
     private void doSite(Job job, int idx, String url) {
         Options o = job.o;
-        String label = url.startsWith("https://") ? url.substring(8) : url.startsWith("http://") ? url.substring(7) : url;
-        if (CrawlState.cancelRequested) {
+        String label = CrawlState.label(url);
+        if (CrawlState.cancelRequested || CrawlState.isSiteStopped(label)) {
             job.summaries[idx] = "–  " + url + ": ikke hentet (stoppet)\n";
             CrawlState.siteFinished(label);
             return;
@@ -339,6 +339,7 @@ public class CrawlService extends Service {
             if (r.pathPrefix != null) summary.append(" (kun under ").append(r.pathPrefix).append("/)");
             if (r.notFetched > 0) summary.append(" (grænsen for websitet blev nået)");
             if (r.memoryStopped) summary.append(" (stoppet tidligt: telefonens hukommelse til appen var ved at være brugt)");
+            if (CrawlState.isSiteStopped(label)) summary.append(" (stoppet af dig før tid)");
             summary.append('\n');
             if (r.tooOld > 0 || r.listings > 0 || r.undated > 0) {
                 summary.append("   ");
@@ -471,7 +472,7 @@ public class CrawlService extends Service {
                 notifyManager().notify(NOTIF_ID, notification(text, CrawlState.progress(), 1000, false));
             }
             @Override public void onLog(String m) { CrawlState.log(m); }
-            @Override public boolean isCancelled() { return CrawlState.cancelRequested; }
+            @Override public boolean isCancelled() { return CrawlState.cancelRequested || CrawlState.isSiteStopped(label); }
         };
     }
 
