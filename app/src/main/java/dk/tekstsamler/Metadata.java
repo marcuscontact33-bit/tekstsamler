@@ -215,6 +215,36 @@ public final class Metadata {
         return crumbs.get(crumbs.size() - 1);
     }
 
+    /** Brugernavnet på en profilside: fra adressen (/profile/123-navn/) og sidens overskrift. */
+    public static Set<String> profileNames(String url, Document doc) {
+        Set<String> names = new HashSet<>();
+        String path = url;
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        String[] parts = path.split("/");
+        for (int i = 0; i < parts.length - 1; i++) {
+            String seg = parts[i].toLowerCase(Locale.ROOT);
+            if (seg.equals("profile") || seg.equals("profil") || seg.equals("member") || seg.equals("members")
+                    || seg.equals("user") || seg.equals("users") || seg.equals("bruger") || seg.equals("brugere") || seg.equals("u")) {
+                String slug = parts[i + 1];
+                int dash = slug.indexOf('-');
+                if (dash > 0 && slug.substring(0, dash).chars().allMatch(Character::isDigit)) slug = slug.substring(dash + 1);
+                try { slug = java.net.URLDecoder.decode(slug, "UTF-8"); } catch (Exception ignored) { }
+                if (slug.length() >= 2 && !slug.chars().allMatch(Character::isDigit)) {
+                    names.add(slug);
+                    names.add(slug.replace('-', ' '));
+                    names.add(slug.replace('-', '_'));
+                }
+            }
+        }
+        Element h1 = doc.selectFirst("h1");
+        if (h1 != null) {
+            String t = Txt.collapseSpaces(h1.text());
+            if (t.length() >= 2 && t.length() <= 40 && Txt.letterWords(t) <= 3) names.add(t);
+        }
+        return names;
+    }
+
     /** Ligner adressen en profil-/brugerside? */
     public static boolean isProfileUrl(String url) {
         return Txt.containsAny(url.toLowerCase(Locale.ROOT), "/profile/", "/profil/", "/profiler/", "/member/", "/members/",

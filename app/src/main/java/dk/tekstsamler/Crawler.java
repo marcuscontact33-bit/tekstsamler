@@ -574,6 +574,7 @@ public class Crawler {
             f.crumb = Metadata.findCrumb(doc, doc.selectFirst("h1") != null ? doc.selectFirst("h1").text() : title);
             f.profile = Metadata.isProfileUrl(finalUrl);
             Set<String> authors = anonymize ? Metadata.findAuthors(doc) : null; // før menuer fjernes
+            if (anonymize && f.profile) authors.addAll(Metadata.profileNames(finalUrl, doc)); // profilens eget brugernavn
             List<Block> blocks = extract(doc, keepMenus);
             f.city = Metadata.findCity(title, blocks);
             f.lang = Metadata.findLanguage(blocks);
@@ -720,7 +721,6 @@ public class Crawler {
                         l.onLog("Spring over (robots.txt): " + url);
                         continue;
                     }
-                    if (anonymize && Metadata.isProfileUrl(url)) { profiles++; continue; } // hentes slet ikke
                     final long ord = nextOrder++;
                     final String sec = sectionOf(url);
                     taken.merge(sec, 1, Integer::sum);
@@ -761,7 +761,6 @@ public class Crawler {
                     if (n == null || !seen.add(hash64(n))) continue;
                     int q = n.indexOf('?');
                     if (q >= 0 && queryVariants.merge(n.substring(0, q), 1, Integer::sum) > MAX_QUERY_VARIANTS) continue;
-                    if (anonymize && Metadata.isProfileUrl(n)) continue;
                     register(n);
                     if (pending.size >= MAX_QUEUE) continue;
                     pending.add(n);
@@ -780,7 +779,6 @@ public class Crawler {
                 String part = f.crumb != null ? "»" + f.crumb : null;
                 if (part != null) partsInSection.computeIfAbsent(f.section, k -> new HashSet<>()).add(part);
                 if (f.listing && skipListings) { listings++; drop = true; }
-                else if (f.profile && anonymize) { profiles++; drop = true; } // profilsider er personoplysninger
                 else if (f.tooOld) { tooOld++; drop = true; }
                 else if (sectionCap > 0 && part != null && partTaken.getOrDefault(part, 0) >= sectionCap) {
                     partSkipped.merge(part, 1, Integer::sum); drop = true;           // denne del af sitet er fyldt op
@@ -840,7 +838,6 @@ public class Crawler {
         if (skippedBySection > 0) l.onLog(skippedBySection + " sider sprunget over pga. grænsen på " + sectionCap + " pr. afsnit");
         if (listings > 0) l.onLog(listings + " oversigtssider (mest links) brugt til at finde sider, men ikke gemt");
         if (tooOld > 0) l.onLog(tooOld + " sider var ældre end grænsen og er ikke gemt");
-        if (profiles > 0) l.onLog(profiles + " profilsider er ikke hentet/gemt (anonymisering)");
         if (memoryLow) l.onLog("Stoppede tidligt pga. hukommelsen – resultatet er det, der nåede at blive hentet");
         Result res = new Result(startUrl, pages, limitReached ? Math.max(1, pending.size) : 0, sections, prefix);
         res.memoryStopped = memoryLow;
