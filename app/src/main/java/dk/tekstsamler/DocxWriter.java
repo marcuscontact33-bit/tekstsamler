@@ -78,40 +78,56 @@ public class DocxWriter {
         } else {
             para(w, null, "Antal sider: " + pages.size());
         }
+        // Ved skabelon-adskillelse grupperes siderne efter skabelon
+        java.util.LinkedHashMap<TemplateSplitter.Layout, List<Crawler.Page>> groups = null;
+        if (template != null) {
+            java.util.Set<Crawler.Page> wanted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            wanted.addAll(pages);
+            groups = new java.util.LinkedHashMap<>();
+            for (TemplateSplitter.Layout lay : template.layouts) {
+                List<Crawler.Page> ps = new java.util.ArrayList<>();
+                for (Crawler.Page p : lay.pages) if (wanted.contains(p)) ps.add(p);
+                if (!ps.isEmpty() || pages.isEmpty()) groups.put(lay, ps);
+            }
+        }
+
         para(w, "Heading1", "Indhold");
         if (sections != null) para(w, null, "Afsnit");
         if (words != null) para(w, null, "Ordoptælling");
-        if (template != null) para(w, null, "Skabelontekst (går igen på mange sider)");
-        for (int i = 0; i < pages.size(); i++) para(w, null, (i + 1) + ". " + pages.get(i).title);
+        if (template != null) {
+            para(w, null, "Skabeloner");
+            for (java.util.Map.Entry<TemplateSplitter.Layout, List<Crawler.Page>> g : groups.entrySet()) {
+                para(w, null, "Skabelon " + g.getKey().nr + " – " + (pages.isEmpty() ? g.getKey().pages.size() : g.getValue().size()) + " sider");
+            }
+        } else {
+            for (int i = 0; i < pages.size(); i++) para(w, null, (i + 1) + ". " + pages.get(i).title);
+        }
 
         if (sections != null) sectionsSection(w, sections, sectionCap);
         if (words != null) wordSection(w, words, skipStopWords, template != null);
-        if (template != null) templateSection(w, template);
+        if (template != null) catalogueSection(w, template, groups.keySet());
 
-        for (int i = 0; i < pages.size(); i++) {
-            Crawler.Page p = pages.get(i);
-            w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
-            para(w, "Heading1", (i + 1) + ". " + p.title);
-            para(w, "Url", p.url);
-            if (p.blocks.isEmpty()) para(w, null, "(Ingen tekst fundet på denne side)");
-            for (Crawler.Block b : p.blocks) {
-                if (b.visitor) {
-                    para(w, "Besoegende", (b.type.equals("li") ? "•\t" : "") + b.text);
-                    continue;
+        if (template == null) {
+            for (int i = 0; i < pages.size(); i++) {
+                w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+                writePage(w, pages.get(i), (i + 1) + ". " + pages.get(i).title, 1);
+            }
+        } else {
+            for (java.util.Map.Entry<TemplateSplitter.Layout, List<Crawler.Page>> g : groups.entrySet()) {
+                TemplateSplitter.Layout lay = g.getKey();
+                w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+                para(w, "Heading1", "Skabelon " + lay.nr + " – brugt på " + lay.pages.size() + " sider");
+                para(w, "Heading2", "Kopi af skabelonen");
+                para(w, null, "Grå tekst er skabelonens faste tekst. ▶-markeringen viser, hvor den brugerskrevne tekst står på siderne.");
+                for (TemplateSplitter.SkeletonItem it : lay.skeleton) {
+                    if (it.isSlot()) para(w, "Plads", "▶  [Brugerskrevet tekst]");
+                    else para(w, "Skabelon", (it.block.type.equals("li") ? "•\t" : "") + it.block.text);
                 }
-                switch (b.type) {
-                    case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
-                        int lvl = Math.min(b.type.charAt(1) - '0' + 1, 6);
-                        para(w, "Heading" + lvl, b.text);
-                        break;
-                    case "li":
-                        para(w, "Punkt", "•\t" + b.text);
-                        break;
-                    case "pre":
-                        para(w, "Kode", b.text);
-                        break;
-                    default:
-                        para(w, null, b.text);
+                if (g.getValue().isEmpty()) continue;
+                para(w, "Heading2", "Brugerskrevet tekst på sider med skabelon " + lay.nr);
+                int i = 1;
+                for (Crawler.Page p : g.getValue()) {
+                    writePage(w, p, "Skabelon " + lay.nr + " › " + (i++) + ". " + p.title, 3);
                 }
             }
         }
@@ -153,22 +169,48 @@ public class DocxWriter {
         w.write("</w:tblGrid>");
     }
 
-    private static void templateSection(Writer w, TemplateSplitter.Result t) throws IOException {
+    /** Skriver én side. level = overskriftsniveau for sidens titel. */
+    private static void writePage(Writer w, Crawler.Page p, String heading, int level) throws IOException {
+        para(w, "Heading" + level, heading);
+        para(w, "Url", p.url);
+        if (p.blocks.isEmpty()) para(w, null, "(Ingen brugerskrevet tekst på denne side)");
+        for (Crawler.Block b : p.blocks) {
+            if (b.visitor) {
+                para(w, "Besoegende", (b.type.equals("li") ? "•\t" : "") + b.text);
+                continue;
+            }
+            switch (b.type) {
+                case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
+                    para(w, "Heading" + Math.min(b.type.charAt(1) - '0' + level, 6), b.text);
+                    break;
+                case "li":
+                    para(w, "Punkt", "•\t" + b.text);
+                    break;
+                case "pre":
+                    para(w, "Kode", b.text);
+                    break;
+                default:
+                    para(w, null, b.text);
+            }
+        }
+    }
+
+    private static void catalogueSection(Writer w, TemplateSplitter.Result t,
+                                         java.util.Collection<TemplateSplitter.Layout> shown) throws IOException {
         w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
-        para(w, "Heading1", "Skabelontekst (går igen på mange sider)");
-        para(w, null, "Denne tekst står på mindst " + t.threshold + " af websitets sider og hører til hjemmesidens skabelon "
-                + "(menuer, sidebjælker, kontaktbokse, sidefod o.l.). Den vises kun her én gang og er fjernet fra de enkelte sider. "
-                + "Skabelonen udgør ca. " + t.templatePercent() + " % af al teksten.");
-        if (t.template.isEmpty()) {
-            para(w, null, "(Der blev ikke fundet tekst der går igen på mange sider.)");
-            return;
+        para(w, "Heading1", "Skabeloner");
+        para(w, null, "Sider med (næsten) den samme faste tekst – menuer, sidebjælker, kontaktbokse, sidefod o.l. – "
+                + "bruger samme skabelon. Hver skabelon vises én gang som kopi, og derefter kommer den brugerskrevne tekst "
+                + "fra alle sider med den skabelon. Skabelonteksten udgør ca. " + t.templatePercent() + " % af al teksten på websitet.");
+        int[] widths = {1400, 4900, 1300, 1500};
+        tableStart(w, widths);
+        row(w, widths, true, 2, "Skabelon", "Eksempel på side", "Sider", "Faste tekster");
+        for (TemplateSplitter.Layout lay : shown) {
+            String ex = lay.pages.isEmpty() ? "" : lay.pages.get(0).url.replaceFirst("^https?://[^/]+", "");
+            row(w, widths, false, 2, String.valueOf(lay.nr), ex.isEmpty() ? "/" : ex,
+                    String.valueOf(lay.pages.size()), String.valueOf(lay.templateBlocks));
         }
-        for (TemplateSplitter.TemplateBlock tb : t.template) {
-            String text = tb.block.text + "   [står på " + tb.pageCount + " sider]";
-            if (tb.block.type.startsWith("h")) para(w, "Heading3", text);
-            else if (tb.block.type.equals("li")) para(w, "Punkt", "•\t" + text);
-            else para(w, null, text);
-        }
+        w.write("</w:tbl>");
     }
 
     private static void wordSection(Writer w, WordCounter words, boolean skipStopWords, boolean contentOnly) throws IOException {
@@ -281,6 +323,13 @@ public class DocxWriter {
          .append("<w:style w:type=\"paragraph\" w:styleId=\"Besoegende\"><w:name w:val=\"Besøgende\"/><w:basedOn w:val=\"Normal\"/>")
          .append("<w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"70AD47\"/></w:pBdr><w:ind w:left=\"360\"/></w:pPr>")
          .append("<w:rPr><w:i/><w:color w:val=\"375623\"/></w:rPr></w:style>")
+         .append("<w:style w:type=\"paragraph\" w:styleId=\"Skabelon\"><w:name w:val=\"Skabelon\"/><w:basedOn w:val=\"Normal\"/>")
+         .append("<w:pPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F2F2F2\"/><w:spacing w:after=\"40\"/></w:pPr>")
+         .append("<w:rPr><w:color w:val=\"808080\"/></w:rPr></w:style>")
+         .append("<w:style w:type=\"paragraph\" w:styleId=\"Plads\"><w:name w:val=\"Plads\"/><w:basedOn w:val=\"Normal\"/>")
+         .append("<w:pPr><w:pBdr><w:top w:val=\"dashed\" w:sz=\"6\" w:space=\"4\" w:color=\"2F5496\"/><w:left w:val=\"dashed\" w:sz=\"6\" w:space=\"4\" w:color=\"2F5496\"/>")
+         .append("<w:bottom w:val=\"dashed\" w:sz=\"6\" w:space=\"4\" w:color=\"2F5496\"/><w:right w:val=\"dashed\" w:sz=\"6\" w:space=\"4\" w:color=\"2F5496\"/></w:pBdr>")
+         .append("<w:spacing w:before=\"80\" w:after=\"120\"/></w:pPr><w:rPr><w:b/><w:color w:val=\"2F5496\"/></w:rPr></w:style>")
          .append("<w:style w:type=\"paragraph\" w:styleId=\"Kode\"><w:name w:val=\"Kode\"/><w:basedOn w:val=\"Normal\"/>")
          .append("<w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/><w:sz w:val=\"18\"/></w:rPr></w:style>")
          .append("</w:styles>");

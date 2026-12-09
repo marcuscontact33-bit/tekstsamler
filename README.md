@@ -8,8 +8,8 @@ eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. websit
   (standard 1000) og tryk **Start**.
 - Tæller hvor mange gange hvert ord bruges: top 100 forrest i hvert dokument og den fulde
   ordliste som CSV (åbner i Excel/Google Sheets). Småord kan udelades.
-- Adskiller skabelon fra indhold: tekst der går igen på mange sider samles ét sted,
-  og hver side viser kun sit eget indhold. Kommentarer/anmeldelser fra besøgende markeres.
+- Finder sitets skabeloner (Skabelon 1, 2, 3 …): én kopi af hver skabelon med markering af hvor
+  brugerens tekst står, og derefter den brugerskrevne tekst fra alle sider med samme skabelon. Kommentarer/anmeldelser fra besøgende markeres.
 - Henter flere sider samtidig (standard 4 pr. website) og flere websites samtidig (standard 3).
 - Deler sitet op i afsnit ud fra adresserne (fx /forum/biler/, /annonce/) og henter højst
   5000 sider pr. afsnit. Store websites bliver delt i ét dokument pr. afsnit.

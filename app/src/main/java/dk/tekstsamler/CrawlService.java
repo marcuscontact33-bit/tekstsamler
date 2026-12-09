@@ -55,6 +55,8 @@ public class CrawlService extends Service {
     public static final String EXTRA_ONLY_UNDER_PATH = "onlyUnderPath";
     /** Over så mange sider deles et website op i ét dokument pr. afsnit. */
     private static final int SPLIT_OVER = 1000;
+    /** Højst så mange sider i ét dokument, når en skabelon bruges på rigtig mange sider. */
+    private static final int PART_SIZE = 2000;
     public static final String ZIP_MIME = "application/zip";
 
     private static final String CHANNEL = "crawl";
@@ -229,7 +231,7 @@ public class CrawlService extends Service {
                 base = uniqueName(safeName(siteName.replace('/', '_').replace(':', '_')), job.usedNames);
             }
             boolean showSections = r.sections.size() > 1 || o.sectionCap > 0;
-            boolean split = r.sections.size() > 1 && r.pages.size() > SPLIT_OVER;
+            boolean split = r.pages.size() > SPLIT_OVER && (tpl != null || r.sections.size() > 1);
             String entry;
             if (!split) {
                 entry = base + ".docx";
@@ -248,6 +250,25 @@ public class CrawlService extends Service {
                 addToZip(job, folder + "00_overblik.docx", ov.toByteArray());
                 if (words != null) addToZip(job, folder + "00_ordliste.csv", words.toCsv(o.skipStop));
 
+                if (tpl != null) {
+                    // Ét dokument pr. skabelon (store skabeloner deles i dele á højst PART_SIZE sider)
+                    int docsMade = 0;
+                    for (TemplateSplitter.Layout lay : tpl.layouts) {
+                        int parts = (lay.pages.size() + PART_SIZE - 1) / PART_SIZE;
+                        for (int part = 0; part < Math.max(1, parts); part++) {
+                            List<Crawler.Page> chunk = lay.pages.subList(part * PART_SIZE,
+                                    Math.min(lay.pages.size(), (part + 1) * PART_SIZE));
+                            String file = folder + String.format(Locale.ROOT, "skabelon_%02d", lay.nr)
+                                    + (parts > 1 ? "_del" + (part + 1) : "") + ".docx";
+                            ByteArrayOutputStream doc = new ByteArrayOutputStream();
+                            DocxWriter.write(doc, r.startUrl, chunk, null, o.skipStop, tpl,
+                                    "Skabelon " + lay.nr + (parts > 1 ? " – del " + (part + 1) + " af " + parts : ""), null, 0);
+                            addToZip(job, file, doc.toByteArray());
+                            docsMade++;
+                        }
+                    }
+                    CrawlState.log(label + " – " + tpl.layouts.size() + " skabeloner, delt i " + docsMade + " dokumenter");
+                } else {
                 java.util.LinkedHashMap<String, List<Crawler.Page>> bySection = new java.util.LinkedHashMap<>();
                 for (String sec : r.sections.keySet()) bySection.put(sec, new ArrayList<>());
                 for (Crawler.Page p : pages) bySection.computeIfAbsent(p.section, k -> new ArrayList<>()).add(p);
@@ -264,6 +285,7 @@ public class CrawlService extends Service {
                     addToZip(job, file, doc.toByteArray());
                 }
                 CrawlState.log(label + " – delt op i " + (nr - 1) + " dokumenter (ét pr. afsnit)");
+                }
             }
             if (words != null) synchronized (job) { job.allWords.addAll(words); }
             job.docs.incrementAndGet();
@@ -282,9 +304,13 @@ public class CrawlService extends Service {
                 summary.append('\n');
             }
             if (tpl != null) {
-                summary.append("   Skabelon: ").append(tpl.template.size()).append(" tekstblokke, ca. ")
-                       .append(tpl.templatePercent()).append(" % af teksten\n");
-                CrawlState.log(label + " – skabelon: " + tpl.template.size() + " tekstblokke (ca. "
+                summary.append("   ").append(tpl.layouts.size()).append(" skabeloner:");
+                for (TemplateSplitter.Layout lay : tpl.layouts) {
+                    summary.append(" nr. ").append(lay.nr).append(" (").append(lay.pages.size()).append(" sider)");
+                    if (lay.nr >= 10 && tpl.layouts.size() > 10) { summary.append(" …"); break; }
+                }
+                summary.append(". Skabelontekst ca. ").append(tpl.templatePercent()).append(" % af teksten\n");
+                CrawlState.log(label + " – " + tpl.layouts.size() + " skabeloner fundet (skabelontekst ca. "
                         + tpl.templatePercent() + " % af teksten)");
             }
             if (words != null) {

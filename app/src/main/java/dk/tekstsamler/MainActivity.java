@@ -412,7 +412,7 @@ public class MainActivity extends Activity {
         root.addView(keepMenus);
 
         splitTemplate = new CheckBox(this);
-        splitTemplate.setText("Adskil skabelon (tekst der går igen på mange sider) fra sidernes eget indhold");
+        splitTemplate.setText("Adskil skabeloner fra brugerskrevet tekst (Skabelon 1, 2, 3 … med teksten fra alle sider der bruger den)");
         splitTemplate.setChecked(prefs.getBoolean("splitTemplate", true));
         root.addView(splitTemplate);
 
