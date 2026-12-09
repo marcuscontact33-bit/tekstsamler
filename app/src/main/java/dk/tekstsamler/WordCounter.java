@@ -53,7 +53,7 @@ public class WordCounter {
     // Udtryk på 2 og 3 ord (tælles inden for samme sætning)
     private final Map<String, int[]> bigrams = new HashMap<>();
     private final Map<String, int[]> trigrams = new HashMap<>();
-    private static final int MAX_PHRASES = 300000;
+    private static final int MAX_PHRASES = 80000;
     /** Sætningsgrænser og pladsholdere fra anonymiseringen bryder et udtryk. */
     private static final Pattern BREAK = Pattern.compile("[.!?;:()\"«»\\n|]+|\\[(navn|telefon|link|mail)\\]");
 

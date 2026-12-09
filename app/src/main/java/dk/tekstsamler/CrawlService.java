@@ -146,6 +146,7 @@ public class CrawlService extends Service {
         // Så efterlades der aldrig en halvfærdig fil i Overførsler, hvis appen bliver lukket undervejs.
         java.io.File tmp = new java.io.File(getFilesDir(), "igang.zip");
         App.runStarted(this);
+        Crawler.resetMemoryFlag();
         startMemoryLog();
         try {
             try (OutputStream os = new java.io.FileOutputStream(tmp);
@@ -269,15 +270,14 @@ public class CrawlService extends Service {
             synchronized (job) {
                 base = uniqueName(safeName(siteName.replace('/', '_').replace(':', '_')), job.usedNames);
             }
-            boolean showSections = r.sections.size() > 1 || o.sectionCap > 0;
+            final WordCounter wordsF = words;
+            final boolean showSections = r.sections.size() > 1 || o.sectionCap > 0;
             boolean split = r.pages.size() > SPLIT_OVER && (tpl != null || r.sections.size() > 1);
             String entry;
             if (!split) {
                 entry = base + ".docx";
-                ByteArrayOutputStream doc = new ByteArrayOutputStream();
-                DocxWriter.write(doc, r.startUrl, pages, words, o.skipStop, tpl, null,
-                        showSections ? r.sections : null, o.sectionCap);
-                addToZip(job, entry, doc.toByteArray());
+                addDocToZip(job, entry, os -> DocxWriter.write(os, r.startUrl, pages, wordsF, o.skipStop, tpl, null,
+                        showSections ? r.sections : null, o.sectionCap));
                 if (words != null) {
                     addToZip(job, base + "_ordliste.csv", words.toCsv(o.skipStop));
                     addToZip(job, base + "_udtryk_2_ord.csv", words.phrasesCsv(2));
@@ -288,10 +288,8 @@ public class CrawlService extends Service {
                 // Stort website: én mappe med et overblik og ét dokument pr. afsnit
                 String folder = base + "/";
                 entry = folder;
-                ByteArrayOutputStream ov = new ByteArrayOutputStream();
-                DocxWriter.write(ov, r.startUrl, new ArrayList<>(), words, o.skipStop, tpl,
-                        "Overblik – " + r.pages.size() + " sider i " + r.sections.size() + " afsnit", r.sections, o.sectionCap);
-                addToZip(job, folder + "00_overblik.docx", ov.toByteArray());
+                addDocToZip(job, folder + "00_overblik.docx", os -> DocxWriter.write(os, r.startUrl, new ArrayList<>(), wordsF, o.skipStop, tpl,
+                        "Overblik – " + r.pages.size() + " sider i " + r.sections.size() + " afsnit", r.sections, o.sectionCap));
                 if (words != null) {
                     addToZip(job, folder + "00_ordliste.csv", words.toCsv(o.skipStop));
                     addToZip(job, folder + "00_udtryk_2_ord.csv", words.phrasesCsv(2));
@@ -309,10 +307,9 @@ public class CrawlService extends Service {
                                     Math.min(lay.pages.size(), (part + 1) * PART_SIZE));
                             String file = folder + String.format(Locale.ROOT, "skabelon_%02d", lay.nr)
                                     + (parts > 1 ? "_del" + (part + 1) : "") + ".docx";
-                            ByteArrayOutputStream doc = new ByteArrayOutputStream();
-                            DocxWriter.write(doc, r.startUrl, chunk, null, o.skipStop, tpl,
-                                    "Skabelon " + lay.nr + (parts > 1 ? " – del " + (part + 1) + " af " + parts : ""), null, 0);
-                            addToZip(job, file, doc.toByteArray());
+                            final String subtitle = "Skabelon " + lay.nr + (parts > 1 ? " – del " + (part + 1) + " af " + parts : "");
+                            addDocToZip(job, file, os -> DocxWriter.write(os, r.startUrl, chunk, null, o.skipStop, tpl,
+                                    subtitle, null, 0));
                             docsMade++;
                         }
                     }
@@ -328,10 +325,8 @@ public class CrawlService extends Service {
                     String secName = e.getKey().isEmpty() ? "forside" : e.getKey().replace("»", "").replace('/', '_');
                     String file = folder + String.format(Locale.ROOT, "%02d_", nr++)
                             + uniqueName(safeName(secName), used) + ".docx";
-                    ByteArrayOutputStream doc = new ByteArrayOutputStream();
-                    DocxWriter.write(doc, r.startUrl, e.getValue(), null, o.skipStop, null,
-                            "Afsnit: " + DocxWriter.sectionName(e.getKey()) + " (" + e.getValue().size() + " sider)", null, 0);
-                    addToZip(job, file, doc.toByteArray());
+                    addDocToZip(job, file, os -> DocxWriter.write(os, r.startUrl, e.getValue(), null, o.skipStop, null,
+                            "Afsnit: " + DocxWriter.sectionName(e.getKey()) + " (" + e.getValue().size() + " sider)", null, 0));
                 }
                 CrawlState.log(label + " – delt op i " + (nr - 1) + " dokumenter (ét pr. afsnit)");
                 }
@@ -343,6 +338,7 @@ public class CrawlService extends Service {
             summary.append("✓  ").append(entry).append(": ").append(r.pages.size()).append(" sider fra ").append(r.startUrl);
             if (r.pathPrefix != null) summary.append(" (kun under ").append(r.pathPrefix).append("/)");
             if (r.notFetched > 0) summary.append(" (grænsen for websitet blev nået)");
+            if (r.memoryStopped) summary.append(" (stoppet tidligt: telefonens hukommelse til appen var ved at være brugt)");
             summary.append('\n');
             if (r.tooOld > 0 || r.listings > 0 || r.undated > 0) {
                 summary.append("   ");
@@ -409,6 +405,20 @@ public class CrawlService extends Service {
         if (s == null) return "";
         String t = s.replace('\n', ' ').replace('\r', ' ');
         return t.contains(";") || t.contains("\"") ? "\"" + t.replace("\"", "\"\"") + "\"" : t;
+    }
+
+    private interface DocWriter { void write(OutputStream os) throws java.io.IOException; }
+
+    /** Skriver et Word-dokument direkte ind i zip-filen (uden først at bygge det hele i hukommelsen). */
+    private static void addDocToZip(Job job, String name, DocWriter writer) throws java.io.IOException {
+        synchronized (job) {
+            job.zip.putNextEntry(new ZipEntry(name));
+            writer.write(new java.io.FilterOutputStream(job.zip) {
+                @Override public void write(byte[] b, int off, int len) throws java.io.IOException { out.write(b, off, len); }
+                @Override public void close() throws java.io.IOException { flush(); } // luk ikke selve zip-filen
+            });
+            job.zip.closeEntry();
+        }
     }
 
     /** Kun én tråd må skrive i zip-filen ad gangen. */

@@ -80,6 +80,8 @@ public class Crawler {
         public final String pathPrefix;
         /** Sider der blev hentet men ikke kom med: for gamle, oversigtssider (kun links), uden dato. */
         public int tooOld, listings, undated;
+        /** true hvis hentningen stoppede tidligt, fordi hukommelsen var ved at være brugt. */
+        public boolean memoryStopped;
         Result(String startUrl, List<Page> pages, int notFetched, Map<String, int[]> sections, String pathPrefix) {
             this.startUrl = startUrl; this.pages = pages; this.notFetched = notFetched;
             this.sections = sections; this.pathPrefix = pathPrefix;
@@ -132,7 +134,108 @@ public class Crawler {
 
     /** Fjern telefonnumre, mails, links og navne fra teksten, før den gemmes. */
     public Crawler anonymize(boolean on) { this.anonymize = on; return this; }
-    private static final int MAX_QUEUE = 300000;
+    private static final int MAX_QUEUE = 50000;
+    /** Højst så mange varianter (?…) af samme adresse – filter-søgninger kan give uendeligt mange. */
+    private static final int MAX_QUERY_VARIANTS = 20;
+    /** Stop pænt og gem, når så stor en del af appens hukommelse er brugt. */
+    private static final double MEMORY_STOP = 0.6; // resten skal bruges til skabeloner, ordtælling og dokument
+    private static volatile boolean memoryLow = false;
+
+    /** Parametre der kun sporer/sorterer og ikke giver nyt indhold – fjernes fra adressen. */
+    private static final Set<String> DROP_PARAMS = new HashSet<>(Arrays.asList(
+            "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid", "sid", "phpsessid",
+            "csrfkey", "sortby", "sortdirection", "sort", "order", "orderby", "dir", "advancedsearchform", "ref", "replytocom"));
+    /** Adresser med disse dele giver ikke brugerskrevet indhold (søgning, log ind, aktivitet, profiler …). */
+    private static final String[] JUNK_PATH = {"/search", "/soeg", "/søg", "/login", "/logout", "/log-ind", "/register",
+            "/signup", "/opret", "/lostpassword", "/glemt", "/cart", "/kurv", "/checkout", "/account", "/konto", "/discover",
+            "/notifications", "/messenger", "/badges", "/followers", "/following", "/reputation", "/feed", "/rss",
+            "/print", "/share", "/del-", "/cdn-cgi/", "/wp-json", "/xmlrpc", "/calendar", "/kalender", "/online", "/staff",
+            "/leaderboard", "/clubs", "/gallery", "/galleri", "/tags/", "/tag/"};
+    private static final String[] JUNK_PARAM = {"do=", "csrfkey=", "advancedsearchform", "share=", "print=", "action=login",
+            "action=register", "mode=login", "mode=register", "q=", "query=", "search=", "s="};
+
+    /**
+     * Gør en fundet adresse klar til køen: fjerner sporings-/sorteringsparametre og afviser adresser der aldrig
+     * giver brugerskrevet tekst. Returnerer null hvis adressen skal springes over.
+     */
+    static String cleanUrl(String url) {
+        if (url == null) return null;
+        String lower = url.toLowerCase(Locale.ROOT);
+        int q = url.indexOf('?');
+        String pathPart = q >= 0 ? lower.substring(0, q) : lower;
+        for (String j : JUNK_PATH) if (pathPart.contains(j)) return null;
+        if (q < 0) return url;
+        String query = url.substring(q + 1);
+        String lq = lower.substring(q + 1);
+        for (String j : JUNK_PARAM) {
+            if (lq.startsWith(j) || lq.contains("&" + j)) return null;
+        }
+        StringBuilder kept = new StringBuilder();
+        for (String param : query.split("&")) {
+            if (param.isEmpty()) continue;
+            int eq = param.indexOf('=');
+            String name = (eq >= 0 ? param.substring(0, eq) : param).toLowerCase(Locale.ROOT);
+            if (DROP_PARAMS.contains(name) || name.startsWith("utm_")) continue;
+            if (kept.length() > 0) kept.append('&');
+            kept.append(param);
+        }
+        return kept.length() == 0 ? url.substring(0, q) : url.substring(0, q) + "?" + kept;
+    }
+
+    /** 64-bit fingeraftryk af en adresse – fylder langt mindre i hukommelsen end selve teksten. */
+    static long hash64(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < s.length(); i++) {
+            h ^= s.charAt(i);
+            h *= 0x100000001b3L;
+        }
+        return h;
+    }
+
+    /** Mængde af 64-bit tal uden objekter pr. element (ca. 16 byte pr. adresse i stedet for flere hundrede). */
+    static final class LongSet {
+        private long[] table = new long[1 << 12];
+        private int size;
+        private boolean hasZero;
+
+        boolean add(long v) {
+            if (v == 0) { if (hasZero) return false; hasZero = true; size++; return true; }
+            if ((size + 1) * 2 > table.length) grow();
+            int mask = table.length - 1, i = (int) (v ^ (v >>> 32)) & mask;
+            while (table[i] != 0) { if (table[i] == v) return false; i = (i + 1) & mask; }
+            table[i] = v;
+            size++;
+            return true;
+        }
+
+        boolean contains(long v) {
+            if (v == 0) return hasZero;
+            int mask = table.length - 1, i = (int) (v ^ (v >>> 32)) & mask;
+            while (table[i] != 0) { if (table[i] == v) return true; i = (i + 1) & mask; }
+            return false;
+        }
+
+        private void grow() {
+            long[] old = table;
+            table = new long[old.length * 2];
+            int mask = table.length - 1;
+            for (long v : old) {
+                if (v == 0) continue;
+                int i = (int) (v ^ (v >>> 32)) & mask;
+                while (table[i] != 0) i = (i + 1) & mask;
+                table[i] = v;
+            }
+        }
+    }
+
+    /** Kaldes når en ny kørsel starter. */
+    public static void resetMemoryFlag() { memoryLow = false; }
+
+    /** Er appens hukommelse ved at være brugt op? */
+    static boolean memoryNearlyFull() {
+        Runtime rt = Runtime.getRuntime();
+        return (rt.totalMemory() - rt.freeMemory()) > rt.maxMemory() * MEMORY_STOP;
+    }
 
     /** Højst så mange sider fra hvert afsnit af sitet (0 = ingen grænse). */
     public Crawler sectionCap(int cap) { this.sectionCap = Math.max(0, cap); return this; }
@@ -418,6 +521,7 @@ public class Crawler {
         String finalUrl, title, city, lang, crumb;
         java.time.LocalDate date;
         boolean tooOld, listing, profile;
+        int linkCount;
         List<Block> blocks;
         List<String> links;
         final String section;
@@ -461,7 +565,7 @@ public class Crawler {
             for (Element a : doc.select("a[href]")) {
                 String href = a.attr("href").trim();
                 if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
-                String n = normalize(a.absUrl("href"));
+                String n = cleanUrl(normalize(a.absUrl("href")));   // søge-/filter-/profillinks tælles ikke med
                 if (n != null && isPageOnSite(n, site) && underPrefix(n, prefix)) links.add(n);
             }
             f.finalUrl = finalUrl;
@@ -571,24 +675,22 @@ public class Crawler {
         }
 
         Pending pending = new Pending();
-        Set<String> seen = new HashSet<>();
-        Map<String, Long> order = new HashMap<>();
+        LongSet seen = new LongSet();                         // adresser der er set (som 64-bit fingeraftryk)
+        Map<String, Integer> queryVariants = new HashMap<>(); // sti → antal ?-varianter set
         long nextOrder = 0;
         int tooOldSitemap = 0;
         String n0 = normalize(startUrl);
-        seen.add(n0);
-        order.put(n0, nextOrder++);
+        seen.add(hash64(n0));
         register(n0);
         pending.add(n0);
         // Sitemap giver et overblik over hele sitet, så udsnittet kan blive jævnt fra starten.
         // Sider der ifølge sitemap er ældre end grænsen springes over.
         for (String[] sm : sitemapUrls(startUrl, robots, l)) {
-            String n = normalize(sm[0]);
-            if (n == null || seen.contains(n) || !isPageOnSite(n, site) || !underPrefix(n, prefix)) continue;
-            seen.add(n); // også gamle sider huskes som set, så de ikke hentes via links
+            String n = cleanUrl(normalize(sm[0]));
+            if (n == null || !seen.add(hash64(n)) || !isPageOnSite(n, site) || !underPrefix(n, prefix)) continue;
+            // også gamle sider huskes som set, så de ikke hentes via links
             if ("old".equals(sm[1])) continue;
             register(n);
-            order.put(n, nextOrder++);
             pending.add(n);
         }
         tooOldSitemap = sitemapTooOld;
@@ -600,7 +702,8 @@ public class Crawler {
         Map<String, Integer> partSkipped = new HashMap<>();
         int profiles = 0;
         Map<String, int[]> sections = new java.util.LinkedHashMap<>(); // afsnit → {-, sprunget over}
-        Set<String> fingerprints = new HashSet<>();
+        LongSet fingerprints = new LongSet();
+        Map<String, Block> internBlocks = new HashMap<>(); // samme tekst på mange sider gemmes kun én gang
         int tooOld = tooOldSitemap, listings = 0, undated = 0, fetches = 0;
         // Højst så mange hentninger i alt, så et site med mest gamle sider ikke henter i det uendelige
         int maxFetches = maxPages * (minDate != null ? 5 : 3) + 200;
@@ -617,7 +720,8 @@ public class Crawler {
                         l.onLog("Spring over (robots.txt): " + url);
                         continue;
                     }
-                    final long ord = order.getOrDefault(url, nextOrder++);
+                    if (anonymize && Metadata.isProfileUrl(url)) { profiles++; continue; } // hentes slet ikke
+                    final long ord = nextOrder++;
                     final String sec = sectionOf(url);
                     taken.merge(sec, 1, Integer::sum);
                     ecs.submit(() -> fetch(url, ord, sec, site, prefix));
@@ -625,6 +729,22 @@ public class Crawler {
                     fetches++;
                 }
                 if (inFlight == 0) break; // intet mere at hente (eller grænsen er nået)
+                if (!memoryLow && memoryNearlyFull()) {
+                    System.gc();
+                    if (memoryNearlyFull()) {
+                        memoryLow = true;
+                        l.onLog("Hukommelsen er ved at være brugt – stopper hentningen og gemmer det hentede");
+                    }
+                }
+                if (memoryLow) {
+                    // Hent ikke flere sider; vent kun på dem der allerede er i gang
+                    while (inFlight > 0) {
+                        Future<Fetched> rest = ecs.poll(30, TimeUnit.SECONDS);
+                        if (rest == null) break;
+                        inFlight--;
+                    }
+                    break;
+                }
 
                 Future<Fetched> fut = ecs.poll(300, TimeUnit.MILLISECONDS);
                 if (fut == null) continue;
@@ -635,15 +755,25 @@ public class Crawler {
                     if (!f.skip.isEmpty()) l.onLog(f.skip);
                     continue;
                 }
-                seen.add(f.finalUrl);
-                for (String n : f.links) {
-                    if (!seen.contains(n)) {
-                        seen.add(n);
-                        register(n);
-                        if (pending.size >= MAX_QUEUE) continue;
-                        order.put(n, nextOrder++);
-                        pending.add(n);
-                    }
+                seen.add(hash64(f.finalUrl));
+                for (String link : f.links) {
+                    String n = cleanUrl(link);
+                    if (n == null || !seen.add(hash64(n))) continue;
+                    int q = n.indexOf('?');
+                    if (q >= 0 && queryVariants.merge(n.substring(0, q), 1, Integer::sum) > MAX_QUERY_VARIANTS) continue;
+                    if (anonymize && Metadata.isProfileUrl(n)) continue;
+                    register(n);
+                    if (pending.size >= MAX_QUEUE) continue;
+                    pending.add(n);
+                }
+                f.linkCount = f.links.size();
+                f.links = null; // linklisten skal ikke blive liggende i hukommelsen
+                // Samme tekst (menuer, skabelon) på mange sider: gem kun ét eksemplar
+                for (int bi = 0; bi < f.blocks.size(); bi++) {
+                    Block b = f.blocks.get(bi);
+                    if (b.text.length() > 4000) continue;
+                    Block same = internBlocks.putIfAbsent(b.text, b); // nøglen er selve teksten (ingen kopi)
+                    if (same != null && same != b && same.visitor == b.visitor && same.type.equals(b.type)) f.blocks.set(bi, same);
                 }
                 // Oversigtssider (mest links) og for gamle sider bruges kun til at finde andre sider
                 boolean drop = false;
@@ -655,7 +785,7 @@ public class Crawler {
                 else if (sectionCap > 0 && part != null && partTaken.getOrDefault(part, 0) >= sectionCap) {
                     partSkipped.merge(part, 1, Integer::sum); drop = true;           // denne del af sitet er fyldt op
                 }
-                else if (!fingerprints.add(fingerprint(f.blocks)) || done.size() >= maxPages) drop = true;
+                else if (!fingerprints.add(hash64(fingerprint(f.blocks))) || done.size() >= maxPages) drop = true;
                 if (!drop && part != null) partTaken.merge(part, 1, Integer::sum);
                 if (drop) {
                     taken.merge(f.section, -1, Integer::sum);
@@ -699,7 +829,7 @@ public class Crawler {
             p.date = f.date == null ? null : f.date.toString();
             p.city = f.city;
             p.lang = f.lang;
-            p.linkCount = f.links.size();
+            p.linkCount = f.linkCount;
             pages.add(p);
         }
         finalSections.values().removeIf(c -> c[0] == 0 && c[1] == 0);
@@ -710,8 +840,10 @@ public class Crawler {
         if (skippedBySection > 0) l.onLog(skippedBySection + " sider sprunget over pga. grænsen på " + sectionCap + " pr. afsnit");
         if (listings > 0) l.onLog(listings + " oversigtssider (mest links) brugt til at finde sider, men ikke gemt");
         if (tooOld > 0) l.onLog(tooOld + " sider var ældre end grænsen og er ikke gemt");
-        if (profiles > 0) l.onLog(profiles + " profilsider er ikke gemt (anonymisering)");
+        if (profiles > 0) l.onLog(profiles + " profilsider er ikke hentet/gemt (anonymisering)");
+        if (memoryLow) l.onLog("Stoppede tidligt pga. hukommelsen – resultatet er det, der nåede at blive hentet");
         Result res = new Result(startUrl, pages, limitReached ? Math.max(1, pending.size) : 0, sections, prefix);
+        res.memoryStopped = memoryLow;
         res.tooOld = tooOld;
         res.listings = listings;
         res.undated = undated;
