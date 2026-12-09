@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dk.tekstsamler'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dk.tekstsamler'
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        // Fast nøgle i projektet, så nye versioner kan installeres oven på de gamle
+        app {
+            storeFile file('tekstsamler.keystore')
+            storePassword 'tekstsamler'
+            keyAlias 'tekstsamler'
+            keyPassword 'tekstsamler'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.app
+        }
+        debug {
+            signingConfig signingConfigs.app
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'org.jsoup:jsoup:1.18.3'
+}

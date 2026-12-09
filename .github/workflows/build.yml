@@ -1,0 +1,44 @@
+name: Byg APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Byg
+        run: gradle --no-daemon assembleRelease
+
+      - name: Omdøb APK
+        run: cp app/build/outputs/apk/release/app-release.apk Tekstsamler.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tekstsamler-apk
+          path: Tekstsamler.apk
+
+      - name: Udgiv som "nyeste"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nyeste
+          name: Tekstsamler (nyeste)
+          body: Nyeste build af Tekstsamler. Hent Tekstsamler.apk og installér den på telefonen.
+          files: Tekstsamler.apk
+          make_latest: true

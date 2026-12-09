@@ -1,0 +1,411 @@
+package dk.tekstsamler;
+
+import org.jsoup.Connection;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Comment;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.Node;
+import org.jsoup.nodes.TextNode;
+import org.jsoup.parser.Parser;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Gennemgår en hjemmeside og henter teksten fra hver side.
+ * Ren Java + jsoup, så den kan testes uden Android.
+ */
+public class Crawler {
+
+    public static final String USER_AGENT = "Mozilla/5.0 (Linux; Android 15) TekstSamler/1.0";
+
+    public static class Block {
+        public final String type; // h1..h6, li, pre, p
+        public final String text;
+        Block(String type, String text) { this.type = type; this.text = text; }
+    }
+
+    public static class Page {
+        public final String url, title;
+        public final List<Block> blocks;
+        Page(String url, String title, List<Block> blocks) { this.url = url; this.title = title; this.blocks = blocks; }
+    }
+
+    public interface Listener {
+        void onPage(int count, Page page);
+        void onLog(String message);
+        boolean isCancelled();
+    }
+
+    public static class Result {
+        public final String startUrl;
+        public final List<Page> pages;
+        public final int notFetched;
+        Result(String startUrl, List<Page> pages, int notFetched) { this.startUrl = startUrl; this.pages = pages; this.notFetched = notFetched; }
+    }
+
+    private static final Set<String> SKIP_EXT = new HashSet<>(Arrays.asList(
+            "pdf", "jpg", "jpeg", "png", "gif", "webp", "svg", "ico", "bmp", "zip", "rar", "7z", "gz",
+            "tar", "mp3", "mp4", "mov", "avi", "wmv", "webm", "doc", "docx", "xls", "xlsx", "ppt",
+            "pptx", "css", "js", "json", "xml", "rss", "woff", "woff2", "ttf", "eot", "exe", "dmg", "apk"));
+
+    private static final String REMOVE_ALWAYS =
+            "script, style, noscript, template, svg, canvas, iframe, object, embed, button, select, input, textarea, form";
+    private static final String MENUS = "nav, header, footer, aside";
+    private static final String HIDDEN = "[hidden], [aria-hidden=true], [style*=display:none], [style*=display: none], [id*=cookie], [class*=cookie]";
+
+    private static final Set<String> BLOCK_TAGS = new HashSet<>(Arrays.asList(
+            "address", "article", "blockquote", "dd", "details", "dialog", "div", "dl", "dt", "fieldset",
+            "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hgroup", "hr", "li", "main", "ol",
+            "p", "pre", "section", "summary", "table", "tbody", "thead", "tfoot", "tr", "ul", "caption",
+            "nav", "header", "footer", "aside"));
+
+    private final int maxPages;
+    private final long delayMs;
+    private final boolean keepMenus;
+    private final int timeoutMs = 20000;
+
+    public Crawler(int maxPages, long delayMs, boolean keepMenus) {
+        this.maxPages = maxPages;
+        this.delayMs = delayMs;
+        this.keepMenus = keepMenus;
+    }
+
+    // ---------------------------------------------------------------- URL'er
+
+    static String normalize(String url) {
+        try {
+            URI u = new URI(url.trim()).normalize();
+            String scheme = u.getScheme() == null ? null : u.getScheme().toLowerCase(Locale.ROOT);
+            String host = u.getHost() == null ? null : u.getHost().toLowerCase(Locale.ROOT);
+            if (scheme == null || host == null) return null;
+            String path = u.getRawPath();
+            if (path == null || path.isEmpty()) path = "/";
+            if (path.length() > 1 && path.endsWith("/")) path = path.replaceAll("/+$", "");
+            if (path.isEmpty()) path = "/";
+            String port = u.getPort() == -1 ? "" : ":" + u.getPort();
+            String query = u.getRawQuery() == null ? "" : "?" + u.getRawQuery();
+            return scheme + "://" + host + port + path + query;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static String siteKey(String url) {
+        try {
+            URI u = new URI(url);
+            String h = u.getHost().toLowerCase(Locale.ROOT);
+            if (h.startsWith("www.")) h = h.substring(4);
+            return u.getPort() == -1 ? h : h + ":" + u.getPort();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static boolean isPageOnSite(String url, String site) {
+        if (url == null) return false;
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false;
+        if (!siteKey(url).equals(site)) return false;
+        try {
+            String path = new URI(url).getPath();
+            if (path == null) return true;
+            String last = path.substring(path.lastIndexOf('/') + 1);
+            int dot = last.lastIndexOf('.');
+            if (dot >= 0 && SKIP_EXT.contains(last.substring(dot + 1).toLowerCase(Locale.ROOT))) return false;
+        } catch (Exception e) {
+            return false;
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------- robots.txt
+
+    private static class Robots {
+        final List<String> disallow = new ArrayList<>();
+        final List<String> allow = new ArrayList<>();
+        final List<String> sitemaps = new ArrayList<>();
+
+        static Robots parse(String text) {
+            Robots r = new Robots();
+            if (text == null) return r;
+            boolean inStar = false, lastWasAgent = false;
+            for (String raw : text.split("\n")) {
+                String line = raw.replaceAll("#.*", "").trim();
+                int c = line.indexOf(':');
+                if (c < 0) continue;
+                String key = line.substring(0, c).trim().toLowerCase(Locale.ROOT);
+                String val = line.substring(c + 1).trim();
+                switch (key) {
+                    case "user-agent":
+                        boolean star = val.equals("*");
+                        inStar = lastWasAgent ? (inStar || star) : star;
+                        lastWasAgent = true;
+                        break;
+                    case "disallow":
+                        lastWasAgent = false;
+                        if (inStar && !val.isEmpty()) r.disallow.add(val);
+                        break;
+                    case "allow":
+                        lastWasAgent = false;
+                        if (inStar && !val.isEmpty()) r.allow.add(val);
+                        break;
+                    case "sitemap":
+                        r.sitemaps.add(line.substring(c + 1).trim());
+                        break;
+                    default:
+                        lastWasAgent = false;
+                }
+            }
+            return r;
+        }
+
+        boolean allowed(String url) {
+            String path;
+            try {
+                URI u = new URI(url);
+                path = (u.getRawPath() == null ? "/" : u.getRawPath()) + (u.getRawQuery() == null ? "" : "?" + u.getRawQuery());
+            } catch (Exception e) {
+                return true;
+            }
+            int bestDis = -1, bestAllow = -1;
+            for (String d : disallow) if (matches(path, d)) bestDis = Math.max(bestDis, d.length());
+            for (String a : allow) if (matches(path, a)) bestAllow = Math.max(bestAllow, a.length());
+            return bestDis < 0 || bestAllow >= bestDis;
+        }
+
+        private static boolean matches(String path, String rule) {
+            boolean anchored = rule.endsWith("$");
+            String r = anchored ? rule.substring(0, rule.length() - 1) : rule;
+            StringBuilder re = new StringBuilder();
+            for (String part : r.split("\\*", -1)) {
+                if (re.length() > 0) re.append(".*");
+                re.append(java.util.regex.Pattern.quote(part));
+            }
+            return path.matches(re + (anchored ? "" : ".*"));
+        }
+    }
+
+    // ---------------------------------------------------------------- hentning
+
+    private Connection.Response get(String url, boolean anyType) throws Exception {
+        return Jsoup.connect(url)
+                .userAgent(USER_AGENT)
+                .header("Accept-Language", "da,en;q=0.8")
+                .timeout(timeoutMs)
+                .followRedirects(true)
+                .ignoreHttpErrors(true)
+                .ignoreContentType(anyType)
+                .maxBodySize(15 * 1024 * 1024)
+                .execute();
+    }
+
+    private List<String> sitemapUrls(String startUrl, Robots robots, Listener l) {
+        Deque<String> queue = new ArrayDeque<>(robots.sitemaps);
+        queue.add(URI.create(startUrl).resolve("/sitemap.xml").toString());
+        Set<String> seen = new HashSet<>();
+        List<String> urls = new ArrayList<>();
+        while (!queue.isEmpty() && seen.size() < 50 && !l.isCancelled()) {
+            String sm = queue.poll();
+            if (!seen.add(sm)) continue;
+            try {
+                Connection.Response r = get(sm, true);
+                if (r.statusCode() != 200) continue;
+                Document x = Jsoup.parse(r.body(), sm, Parser.xmlParser());
+                boolean index = !x.getElementsByTag("sitemapindex").isEmpty();
+                for (Element loc : x.getElementsByTag("loc")) {
+                    if (index) queue.add(loc.text().trim()); else urls.add(loc.text().trim());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!urls.isEmpty()) l.onLog("Sitemap: " + urls.size() + " adresser fundet");
+        return urls;
+    }
+
+    public Result crawl(String startUrl, Listener l) throws Exception {
+        if (!startUrl.contains("://")) startUrl = "https://" + startUrl;
+
+        Connection.Response first;
+        try {
+            first = get(startUrl, false);
+        } catch (Exception e) {
+            if (!startUrl.startsWith("https://")) throw e;
+            first = get("http://" + startUrl.substring(8), false); // prøv uden https
+        }
+        startUrl = first.url().toString();
+        String site = siteKey(startUrl);
+
+        Robots robots;
+        try {
+            Connection.Response rr = get(URI.create(startUrl).resolve("/robots.txt").toString(), true);
+            robots = Robots.parse(rr.statusCode() == 200 ? rr.body() : null);
+        } catch (Exception e) {
+            robots = Robots.parse(null);
+        }
+
+        Deque<String> queue = new ArrayDeque<>();
+        Set<String> seen = new HashSet<>();
+        String n0 = normalize(startUrl);
+        queue.add(n0);
+        seen.add(n0);
+        // Sider fra sitemap hentes til sidst, så rækkefølgen følger sitets egne links
+        Deque<String> sitemap = new ArrayDeque<>(sitemapUrls(startUrl, robots, l));
+
+        List<Page> pages = new ArrayList<>();
+        Set<String> fingerprints = new HashSet<>();
+
+        while ((!queue.isEmpty() || !sitemap.isEmpty()) && pages.size() < maxPages && !l.isCancelled()) {
+            if (queue.isEmpty()) {
+                String n = normalize(sitemap.poll());
+                if (n != null && !seen.contains(n) && isPageOnSite(n, site)) {
+                    seen.add(n);
+                    queue.add(n);
+                }
+                continue;
+            }
+            String url = queue.poll();
+            if (!robots.allowed(url)) {
+                l.onLog("Spring over (robots.txt): " + url);
+                continue;
+            }
+            Connection.Response r;
+            try {
+                r = get(url, false);
+            } catch (org.jsoup.UnsupportedMimeTypeException e) {
+                continue; // ikke en webside
+            } catch (Exception e) {
+                l.onLog("Fejl: " + url + " (" + e.getMessage() + ")");
+                continue;
+            } finally {
+                if (delayMs > 0) Thread.sleep(delayMs);
+            }
+            if (r.statusCode() != 200) {
+                l.onLog(r.statusCode() + ": " + url);
+                continue;
+            }
+            String finalUrl = normalize(r.url().toString());
+            if (finalUrl == null || !siteKey(finalUrl).equals(site)) continue;
+            seen.add(finalUrl);
+
+            Document doc = r.parse();
+            String title = doc.title().trim();
+            if (title.isEmpty()) {
+                Element h1 = doc.selectFirst("h1");
+                title = h1 != null && !h1.text().isEmpty() ? h1.text() : finalUrl;
+            }
+            for (Element a : doc.select("a[href]")) {
+                String href = a.attr("href").trim();
+                if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
+                String n = normalize(a.absUrl("href"));
+                if (n != null && !seen.contains(n) && isPageOnSite(n, site)) {
+                    seen.add(n);
+                    queue.add(n);
+                }
+            }
+
+            List<Block> blocks = extract(doc, keepMenus);
+            String fp = fingerprint(blocks);
+            if (!fingerprints.add(fp)) continue; // samme indhold under en anden adresse
+
+            Page p = new Page(finalUrl, title, blocks);
+            pages.add(p);
+            l.onPage(pages.size(), p);
+        }
+        int notFetched = queue.size();
+        return new Result(startUrl, pages, notFetched);
+    }
+
+    private static String fingerprint(List<Block> blocks) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-1");
+        for (Block b : blocks) md.update((b.text + "\n").getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        for (byte x : md.digest()) sb.append(String.format("%02x", x));
+        return sb.toString();
+    }
+
+    // ---------------------------------------------------------------- tekstudtræk
+
+    public static List<Block> extract(Document doc, boolean keepMenus) {
+        doc.select(REMOVE_ALWAYS).remove();
+        if (!keepMenus) {
+            doc.select(MENUS).remove();
+            doc.select(HIDDEN).remove();
+        }
+        Extractor ex = new Extractor();
+        ex.walk(doc.body() != null ? doc.body() : doc);
+        ex.flush();
+        return ex.blocks;
+    }
+
+    private static class Extractor {
+        final List<Block> blocks = new ArrayList<>();
+        final StringBuilder buf = new StringBuilder();
+        final Deque<String> types = new ArrayDeque<>();
+
+        Extractor() { types.push("p"); }
+
+        void flush() {
+            String type = types.peek();
+            String text = buf.toString();
+            buf.setLength(0);
+            if (!"pre".equals(type)) {
+                StringBuilder out = new StringBuilder();
+                for (String line : text.split("\n")) {
+                    String t = line.replaceAll("[\\s\\u00a0]+", " ").trim();
+                    if (!t.isEmpty()) {
+                        if (out.length() > 0) out.append('\n');
+                        out.append(t);
+                    }
+                }
+                text = out.toString();
+            } else {
+                text = text.replaceAll("^\\n+|\\n+$", "");
+            }
+            text = text.replaceAll("^[\\s|]+|[\\s|]+$", "");
+            if (!text.isEmpty()) blocks.add(new Block(type, text));
+        }
+
+        void walk(Node node) {
+            for (Node child : node.childNodes()) {
+                if (child instanceof Comment) continue;
+                if (child instanceof TextNode) {
+                    buf.append(((TextNode) child).getWholeText());
+                    continue;
+                }
+                if (!(child instanceof Element)) continue;
+                Element el = (Element) child;
+                String name = el.normalName();
+                if (name.equals("br")) {
+                    buf.append('\n');
+                } else if (name.equals("td") || name.equals("th")) {
+                    buf.append(" | ");
+                    walk(el);
+                } else if (name.equals("img")) {
+                    // billeder springes over
+                } else if (BLOCK_TAGS.contains(name)) {
+                    flush();
+                    String t;
+                    if (name.matches("h[1-6]|li|pre")) t = name;
+                    else if ("li".equals(types.peek()) || "pre".equals(types.peek())) t = types.peek();
+                    else t = "p";
+                    types.push(t);
+                    walk(el);
+                    flush();
+                    types.pop();
+                } else {
+                    walk(el);
+                }
+            }
+        }
+    }
+}
