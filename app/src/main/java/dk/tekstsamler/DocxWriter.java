@@ -104,7 +104,7 @@ public class DocxWriter {
         }
 
         if (sections != null) sectionsSection(w, sections, sectionCap);
-        if (words != null) wordSection(w, words, skipStopWords, template != null);
+        if (words != null) wordSection(w, words, skipStopWords, words.contentOnly);
         if (template != null) catalogueSection(w, template, groups.keySet());
 
         if (template == null) {
@@ -222,7 +222,8 @@ public class DocxWriter {
         int n = Math.min(TOP, list.size());
         para(w, null, "De " + n + " mest brugte ord" + (skipStopWords ? " (småord som og, i, at, the, and er udeladt)" : "")
                 + ". Den fulde liste ligger som regneark (CSV) i zip-filen. Andel er beregnet af alle ord"
-                + (contentOnly ? " i sidernes eget indhold – skabelonteksten er ikke talt med." : " på websitet."));
+                + (contentOnly ? " i den brugerskrevne tekst – skabelonteksten (tekst der går igen på mange sider) er ikke talt med."
+                               : " på websitet. (Websitet har for få sider til at skabelonteksten kunne findes, så al tekst er talt med.)"));
 
         int[] widths = {1300, 4200, 1600, 2000};
         tableStart(w, widths);

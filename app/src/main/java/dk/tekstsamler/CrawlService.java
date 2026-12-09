@@ -230,12 +230,16 @@ public class CrawlService extends Service {
                 CrawlState.log("Ingen tekst fundet på " + label);
                 return;
             }
-            TemplateSplitter.Result tpl = o.splitTemplate ? TemplateSplitter.split(r.pages) : null;
+            // Skabelonteksten findes altid, så den kan holdes ude af ordoptællingen –
+            // også når den ikke skal vises adskilt i dokumentet.
+            TemplateSplitter.Result split = (o.splitTemplate || o.countWords) ? TemplateSplitter.split(r.pages) : null;
+            TemplateSplitter.Result tpl = o.splitTemplate ? split : null;
             List<Crawler.Page> pages = tpl != null ? tpl.pages : r.pages;
             WordCounter words = null;
             if (o.countWords) {
                 words = new WordCounter();
-                words.addPages(pages);
+                words.addPages(split != null ? split.pages : r.pages);
+                words.contentOnly = split != null;
             }
             String siteName = Crawler.siteKey(r.startUrl) + (r.pathPrefix != null ? r.pathPrefix : "");
             String base;

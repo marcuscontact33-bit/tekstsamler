@@ -47,6 +47,8 @@ public class WordCounter {
 
     private final Map<String, int[]> counts = new HashMap<>();
     private long total;
+    /** true når skabelonteksten er holdt ude, så kun brugerskrevet tekst er talt. */
+    public boolean contentOnly;
 
     public void addText(String text) {
         Matcher m = WORD.matcher(text);
@@ -65,6 +67,7 @@ public class WordCounter {
 
     public void addAll(WordCounter other) {
         total += other.total;
+        contentOnly = contentOnly || other.contentOnly;
         for (Map.Entry<String, int[]> e : other.counts.entrySet()) {
             int[] c = counts.get(e.getKey());
             if (c == null) counts.put(e.getKey(), new int[]{e.getValue()[0]}); else c[0] += e.getValue()[0];
