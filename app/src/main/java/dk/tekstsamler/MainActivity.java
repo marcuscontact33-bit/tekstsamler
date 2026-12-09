@@ -97,9 +97,17 @@ public class MainActivity extends Activity {
     /** Hvis appen lukkede pga. en fejl sidst, vises rapporten, så den kan deles. */
     private void showCrashReport() {
         if (CrawlState.running) return;
+        App.removePendingDownloads(this);
         crashReport = App.readCrash(this);
-        if (crashReport == null) return;
-        CrawlState.status = "Appen lukkede sidst pga. en fejl. Tryk \"Del fejlrapport\" og send den, så den kan blive rettet.";
+        String interrupted = App.interruptedRunReport(this);
+        if (crashReport == null && interrupted != null) {
+            crashReport = interrupted;
+            CrawlState.status = "Sidste hentning blev afbrudt – Android lukkede appen. Tryk \"Del fejlrapport\" og send den, så den kan blive rettet.";
+        } else if (crashReport == null) {
+            return;
+        } else {
+            CrawlState.status = "Appen lukkede sidst pga. en fejl. Tryk \"Del fejlrapport\" og send den, så den kan blive rettet.";
+        }
         CrawlState.log(crashReport);
         crashButton.setVisibility(View.VISIBLE);
     }
@@ -324,7 +332,7 @@ public class MainActivity extends Activity {
         openButton.setVisibility(hasResult ? View.VISIBLE : View.GONE);
         shareButton.setVisibility(hasResult ? View.VISIBLE : View.GONE);
 
-        String log = CrawlState.logText();
+        String log = crashReport != null && !running ? crashReport : CrawlState.logTail(80);
         if (!log.equals(lastLog)) {
             lastLog = log;
             logText.setText(log);

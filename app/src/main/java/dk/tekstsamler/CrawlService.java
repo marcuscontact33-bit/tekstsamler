@@ -133,9 +133,12 @@ public class CrawlService extends Service {
                .append(new SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.ROOT).format(new Date()))
                .append("\nHøjst ").append(o.max).append(" sider pr. website\n\n");
 
+        // Zip-filen skrives først i appens egen mappe og flyttes til Overførsler, når den er færdig.
+        // Så efterlades der aldrig en halvfærdig fil i Overførsler, hvis appen bliver lukket undervejs.
+        java.io.File tmp = new java.io.File(getFilesDir(), "igang.zip");
+        App.runStarted(this);
         try {
-            uri = createDownload(cr, o.fileName);
-            try (OutputStream os = cr.openOutputStream(uri);
+            try (OutputStream os = new java.io.FileOutputStream(tmp);
                  ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(os))) {
                 job = new Job(o, zip, urls.size());
 
@@ -168,9 +171,15 @@ public class CrawlService extends Service {
 
             int docs = job.docs.get();
             if (docs == 0) {
-                cr.delete(uri, null, null);
                 CrawlState.status = "Ingen tekst blev fundet – der er ikke gemt nogen fil.";
             } else {
+                uri = createDownload(cr, o.fileName);
+                try (OutputStream out = cr.openOutputStream(uri);
+                     java.io.InputStream in = new java.io.FileInputStream(tmp)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Downloads.IS_PENDING, 0);
                 cr.update(uri, v, null, null);
@@ -186,10 +195,13 @@ public class CrawlService extends Service {
         } catch (Throwable e) {
             CrawlState.status = "Kunne ikke gemme: " + e.getMessage();
             CrawlState.log("Kunne ikke gemme: " + e);
-            if (uri != null && (job == null || job.docs.get() == 0)) {
+            if (uri != null) {
                 try { cr.delete(uri, null, null); } catch (Exception ignored) { }
             }
         }
+        //noinspection ResultOfMethodCallIgnored
+        tmp.delete();
+        App.runFinished(this);
 
         CrawlState.running = false;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();

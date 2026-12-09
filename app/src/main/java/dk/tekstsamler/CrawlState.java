@@ -28,6 +28,7 @@ public final class CrawlState {
 
     public static synchronized void log(String line) {
         android.util.Log.i("Tekstsamler", line);
+        App.logToFile(line);
         LOG.addLast(line);
         while (LOG.size() > MAX_LOG) LOG.removeFirst();
     }
@@ -35,6 +36,14 @@ public final class CrawlState {
     public static synchronized String logText() {
         StringBuilder sb = new StringBuilder();
         for (String s : LOG) sb.append(s).append('\n');
+        return sb.toString();
+    }
+
+    /** De seneste linjer – skærmen viser kun et udsnit, så den ikke bliver langsom. */
+    public static synchronized String logTail(int lines) {
+        StringBuilder sb = new StringBuilder();
+        int skip = Math.max(0, LOG.size() - lines), i = 0;
+        for (String s : LOG) if (i++ >= skip) sb.append(s.length() > 300 ? s.substring(0, 300) + " …" : s).append('\n');
         return sb.toString();
     }
 
