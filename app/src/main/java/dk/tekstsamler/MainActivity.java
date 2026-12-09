@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     private EditText urlField, nameField, maxField, delayField;
-    private CheckBox keepMenus, countWords, skipStop;
+    private CheckBox keepMenus, countWords, skipStop, splitTemplate;
     private Button addButton, startButton, openButton, shareButton;
     private LinearLayout sitesList;
     private TextView sitesHeader, statusText, logText;
@@ -189,7 +189,8 @@ public class MainActivity extends Activity {
                 .putString("delay", delayField.getText().toString())
                 .putBoolean("keepMenus", keepMenus.isChecked())
                 .putBoolean("countWords", countWords.isChecked())
-                .putBoolean("skipStop", skipStop.isChecked()).apply();
+                .putBoolean("skipStop", skipStop.isChecked())
+                .putBoolean("splitTemplate", splitTemplate.isChecked()).apply();
 
         CrawlState.reset(max, sites.size());
         lastLog = "";
@@ -200,7 +201,8 @@ public class MainActivity extends Activity {
                 .putExtra(CrawlService.EXTRA_DELAY, delay)
                 .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked())
                 .putExtra(CrawlService.EXTRA_COUNT_WORDS, countWords.isChecked())
-                .putExtra(CrawlService.EXTRA_SKIP_STOP, skipStop.isChecked());
+                .putExtra(CrawlService.EXTRA_SKIP_STOP, skipStop.isChecked())
+                .putExtra(CrawlService.EXTRA_SPLIT_TEMPLATE, splitTemplate.isChecked());
         startForegroundService(i);
         rebuildSites();
         refresh();
@@ -250,6 +252,7 @@ public class MainActivity extends Activity {
         delayField.setEnabled(!running);
         keepMenus.setEnabled(!running);
         countWords.setEnabled(!running);
+        splitTemplate.setEnabled(!running);
         skipStop.setEnabled(!running && countWords.isChecked());
 
         progress.setVisibility(running ? View.VISIBLE : View.GONE);
@@ -348,6 +351,11 @@ public class MainActivity extends Activity {
         keepMenus.setText("Medtag menuer, sidehoved og sidefod");
         keepMenus.setChecked(prefs.getBoolean("keepMenus", false));
         root.addView(keepMenus);
+
+        splitTemplate = new CheckBox(this);
+        splitTemplate.setText("Adskil skabelon (tekst der går igen på mange sider) fra sidernes eget indhold");
+        splitTemplate.setChecked(prefs.getBoolean("splitTemplate", true));
+        root.addView(splitTemplate);
 
         countWords = new CheckBox(this);
         countWords.setText("Tæl hvor mange gange ordene bruges");

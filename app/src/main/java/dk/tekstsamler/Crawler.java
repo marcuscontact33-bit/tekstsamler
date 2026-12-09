@@ -32,13 +32,15 @@ public class Crawler {
     public static class Block {
         public final String type; // h1..h6, li, pre, p
         public final String text;
-        Block(String type, String text) { this.type = type; this.text = text; }
+        public final boolean visitor; // kommentar/anmeldelse skrevet af en besøgende
+        Block(String type, String text) { this(type, text, false); }
+        Block(String type, String text, boolean visitor) { this.type = type; this.text = text; this.visitor = visitor; }
     }
 
     public static class Page {
         public final String url, title;
         public final List<Block> blocks;
-        Page(String url, String title, List<Block> blocks) { this.url = url; this.title = title; this.blocks = blocks; }
+        public Page(String url, String title, List<Block> blocks) { this.url = url; this.title = title; this.blocks = blocks; }
     }
 
     public interface Listener {
@@ -347,10 +349,22 @@ public class Crawler {
         return ex.blocks;
     }
 
+    /** Kendetegn for områder med kommentarer og anmeldelser fra besøgende. */
+    private static final java.util.regex.Pattern VISITOR_AREA = java.util.regex.Pattern.compile(
+            "(?i).*(comment|kommentar|review|anmeldelse|testimonial|udtalelse|feedback|disqus|wpdiscuz|trustpilot|guestbook|gæstebog|forum-post|bbpress).*");
+
+    static boolean isVisitorArea(Element el) {
+        String key = el.id() + " " + el.className() + " " + el.attr("itemtype");
+        if (key.trim().isEmpty()) return false;
+        if (key.toLowerCase(Locale.ROOT).matches(".*(comments?-?(count|link|number)|no-?comments).*")) return false;
+        return VISITOR_AREA.matcher(key).matches();
+    }
+
     private static class Extractor {
         final List<Block> blocks = new ArrayList<>();
         final StringBuilder buf = new StringBuilder();
         final Deque<String> types = new ArrayDeque<>();
+        int visitorDepth = 0;
 
         Extractor() { types.push("p"); }
 
@@ -372,7 +386,7 @@ public class Crawler {
                 text = text.replaceAll("^\\n+|\\n+$", "");
             }
             text = text.replaceAll("^[\\s|]+|[\\s|]+$", "");
-            if (!text.isEmpty()) blocks.add(new Block(type, text));
+            if (!text.isEmpty()) blocks.add(new Block(type, text, visitorDepth > 0));
         }
 
         void walk(Node node) {
@@ -385,6 +399,20 @@ public class Crawler {
                 if (!(child instanceof Element)) continue;
                 Element el = (Element) child;
                 String name = el.normalName();
+                if (visitorDepth == 0 && isVisitorArea(el)) {
+                    flush();
+                    visitorDepth++;
+                    walkElement(el, name);
+                    flush();
+                    visitorDepth--;
+                } else {
+                    walkElement(el, name);
+                }
+            }
+        }
+
+        void walkElement(Element el, String name) {
+            {
                 if (name.equals("br")) {
                     buf.append('\n');
                 } else if (name.equals("td") || name.equals("th")) {

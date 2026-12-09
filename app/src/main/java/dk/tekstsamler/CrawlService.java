@@ -43,6 +43,7 @@ public class CrawlService extends Service {
     public static final String EXTRA_KEEP_MENUS = "keepMenus";
     public static final String EXTRA_COUNT_WORDS = "countWords";
     public static final String EXTRA_SKIP_STOP = "skipStop";
+    public static final String EXTRA_SPLIT_TEMPLATE = "splitTemplate";
     public static final String ZIP_MIME = "application/zip";
 
     private static final String CHANNEL = "crawl";
@@ -76,18 +77,19 @@ public class CrawlService extends Service {
         final boolean keepMenus = intent.getBooleanExtra(EXTRA_KEEP_MENUS, false);
         final boolean countWords = intent.getBooleanExtra(EXTRA_COUNT_WORDS, true);
         final boolean skipStop = intent.getBooleanExtra(EXTRA_SKIP_STOP, true);
+        final boolean splitTemplate = intent.getBooleanExtra(EXTRA_SPLIT_TEMPLATE, true);
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tekstsamler:crawl");
         wakeLock.acquire(6 * 60 * 60 * 1000L);
 
-        thread = new Thread(() -> run(urls == null ? new ArrayList<>() : urls, name, max, delay, keepMenus, countWords, skipStop), "crawler");
+        thread = new Thread(() -> run(urls == null ? new ArrayList<>() : urls, name, max, delay, keepMenus, countWords, skipStop, splitTemplate), "crawler");
         thread.start();
         return START_NOT_STICKY;
     }
 
     private void run(ArrayList<String> urls, String fileName, int max, long delay, boolean keepMenus,
-                     boolean countWords, boolean skipStop) {
+                     boolean countWords, boolean skipStop, boolean splitTemplate) {
         WordCounter allWords = new WordCounter();
         ContentResolver cr = getContentResolver();
         Uri uri = null;
@@ -124,14 +126,20 @@ public class CrawlService extends Service {
                         }
                         String base = uniqueName(safeName(Crawler.siteKey(r.startUrl)), usedNames);
                         String entry = base + ".docx";
+                        TemplateSplitter.Result tpl = splitTemplate ? TemplateSplitter.split(r.pages) : null;
+                        java.util.List<Crawler.Page> pages = tpl != null ? tpl.pages : r.pages;
+                        if (tpl != null) {
+                            CrawlState.log("Skabelon: " + tpl.template.size() + " tekstblokke går igen på mindst "
+                                    + tpl.threshold + " sider (ca. " + tpl.templatePercent() + " % af teksten)");
+                        }
                         WordCounter words = null;
                         if (countWords) {
                             words = new WordCounter();
-                            words.addPages(r.pages);
+                            words.addPages(pages);
                             allWords.addAll(words);
                         }
                         ByteArrayOutputStream doc = new ByteArrayOutputStream();
-                        DocxWriter.write(doc, r.startUrl, r.pages, words, skipStop);
+                        DocxWriter.write(doc, r.startUrl, pages, words, skipStop, tpl);
                         zip.putNextEntry(new ZipEntry(entry));
                         doc.writeTo(zip);
                         zip.closeEntry();
@@ -146,6 +154,10 @@ public class CrawlService extends Service {
                         summary.append("✓  ").append(entry).append(": ").append(r.pages.size()).append(" sider fra ").append(r.startUrl);
                         if (r.notFetched > 0) summary.append(" (grænsen blev nået)");
                         summary.append('\n');
+                        if (tpl != null) {
+                            summary.append("   Skabelon: ").append(tpl.template.size()).append(" tekstblokke, ca. ")
+                                   .append(tpl.templatePercent()).append(" % af teksten\n");
+                        }
                         if (words != null) {
                             summary.append("   ").append(words.total()).append(" ord, ").append(words.unique())
                                    .append(" forskellige. Mest brugt: ").append(topWords(words, skipStop, 10)).append('\n');

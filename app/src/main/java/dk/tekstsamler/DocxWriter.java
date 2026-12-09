@@ -16,12 +16,17 @@ import java.util.zip.ZipOutputStream;
 public class DocxWriter {
 
     public static void write(OutputStream os, String startUrl, List<Crawler.Page> pages) throws IOException {
-        write(os, startUrl, pages, null, true);
+        write(os, startUrl, pages, null, true, null);
     }
 
-    /** @param words ordoptælling der vises forrest (eller null) */
+    /**
+     * @param pages    siderne der skal skrives (ved skabelon-adskillelse: kun deres eget indhold)
+     * @param words    ordoptælling der vises forrest (eller null)
+     * @param template skabelontekst der vises samlet ét sted (eller null)
+     */
     public static void write(OutputStream os, String startUrl, List<Crawler.Page> pages,
-                             WordCounter words, boolean skipStopWords) throws IOException {
+                             WordCounter words, boolean skipStopWords,
+                             TemplateSplitter.Result template) throws IOException {
         ZipOutputStream zip = new ZipOutputStream(os);
         Writer w = new OutputStreamWriter(zip, StandardCharsets.UTF_8);
 
@@ -56,9 +61,11 @@ public class DocxWriter {
         para(w, null, "Antal sider: " + pages.size());
         para(w, "Heading1", "Indhold");
         if (words != null) para(w, null, "Ordoptælling");
+        if (template != null) para(w, null, "Skabelontekst (går igen på mange sider)");
         for (int i = 0; i < pages.size(); i++) para(w, null, (i + 1) + ". " + pages.get(i).title);
 
-        if (words != null) wordSection(w, words, skipStopWords);
+        if (words != null) wordSection(w, words, skipStopWords, template != null);
+        if (template != null) templateSection(w, template);
 
         for (int i = 0; i < pages.size(); i++) {
             Crawler.Page p = pages.get(i);
@@ -67,6 +74,10 @@ public class DocxWriter {
             para(w, "Url", p.url);
             if (p.blocks.isEmpty()) para(w, null, "(Ingen tekst fundet på denne side)");
             for (Crawler.Block b : p.blocks) {
+                if (b.visitor) {
+                    para(w, "Besoegende", (b.type.equals("li") ? "•\t" : "") + b.text);
+                    continue;
+                }
                 switch (b.type) {
                     case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
                         int lvl = Math.min(b.type.charAt(1) - '0' + 1, 6);
@@ -92,7 +103,25 @@ public class DocxWriter {
         zip.flush();
     }
 
-    private static void wordSection(Writer w, WordCounter words, boolean skipStopWords) throws IOException {
+    private static void templateSection(Writer w, TemplateSplitter.Result t) throws IOException {
+        w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+        para(w, "Heading1", "Skabelontekst (går igen på mange sider)");
+        para(w, null, "Denne tekst står på mindst " + t.threshold + " af websitets sider og hører til hjemmesidens skabelon "
+                + "(menuer, sidebjælker, kontaktbokse, sidefod o.l.). Den vises kun her én gang og er fjernet fra de enkelte sider. "
+                + "Skabelonen udgør ca. " + t.templatePercent() + " % af al teksten.");
+        if (t.template.isEmpty()) {
+            para(w, null, "(Der blev ikke fundet tekst der går igen på mange sider.)");
+            return;
+        }
+        for (TemplateSplitter.TemplateBlock tb : t.template) {
+            String text = tb.block.text + "   [står på " + tb.pageCount + " sider]";
+            if (tb.block.type.startsWith("h")) para(w, "Heading3", text);
+            else if (tb.block.type.equals("li")) para(w, "Punkt", "•\t" + text);
+            else para(w, null, text);
+        }
+    }
+
+    private static void wordSection(Writer w, WordCounter words, boolean skipStopWords, boolean contentOnly) throws IOException {
         w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
         para(w, "Heading1", "Ordoptælling");
         para(w, null, "Ord i alt: " + String.format(Locale.forLanguageTag("da-DK"), "%,d", words.total())
@@ -100,7 +129,8 @@ public class DocxWriter {
         List<WordCounter.Entry> list = words.sorted(skipStopWords);
         int n = Math.min(TOP, list.size());
         para(w, null, "De " + n + " mest brugte ord" + (skipStopWords ? " (småord som og, i, at, the, and er udeladt)" : "")
-                + ". Den fulde liste ligger som regneark (CSV) i zip-filen. Andel er beregnet af alle ord på websitet.");
+                + ". Den fulde liste ligger som regneark (CSV) i zip-filen. Andel er beregnet af alle ord"
+                + (contentOnly ? " i sidernes eget indhold – skabelonteksten er ikke talt med." : " på websitet."));
 
         int[] widths = {1300, 4200, 1600, 2000};
         w.write("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
@@ -204,6 +234,9 @@ public class DocxWriter {
          .append("<w:pPr><w:spacing w:after=\"240\"/></w:pPr><w:rPr><w:i/><w:color w:val=\"666666\"/><w:sz w:val=\"18\"/></w:rPr></w:style>")
          .append("<w:style w:type=\"paragraph\" w:styleId=\"Punkt\"><w:name w:val=\"Punkt\"/><w:basedOn w:val=\"Normal\"/>")
          .append("<w:pPr><w:spacing w:after=\"60\"/><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:style>")
+         .append("<w:style w:type=\"paragraph\" w:styleId=\"Besoegende\"><w:name w:val=\"Besøgende\"/><w:basedOn w:val=\"Normal\"/>")
+         .append("<w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"70AD47\"/></w:pBdr><w:ind w:left=\"360\"/></w:pPr>")
+         .append("<w:rPr><w:i/><w:color w:val=\"375623\"/></w:rPr></w:style>")
          .append("<w:style w:type=\"paragraph\" w:styleId=\"Kode\"><w:name w:val=\"Kode\"/><w:basedOn w:val=\"Normal\"/>")
          .append("<w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/><w:sz w:val=\"18\"/></w:rPr></w:style>")
          .append("</w:styles>");

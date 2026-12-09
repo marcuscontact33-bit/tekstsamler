@@ -8,6 +8,8 @@ eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. websit
   (standard 1000) og tryk **Start**.
 - Tæller hvor mange gange hvert ord bruges: top 100 forrest i hvert dokument og den fulde
   ordliste som CSV (åbner i Excel/Google Sheets). Småord kan udelades.
+- Adskiller skabelon fra indhold: tekst der går igen på mange sider samles ét sted,
+  og hver side viser kun sit eget indhold. Kommentarer/anmeldelser fra besøgende markeres.
 - Kører i baggrunden – du kan slukke skærmen. **Stop og gem** gemmer det hentede indtil da.
 - Zip-filen gemmes i **Overførsler/Tekstsamler** (med en oversigt.txt) og kan åbnes eller deles direkte fra appen.
 - Du kan også dele en side fra Chrome/Samsung Internet til Tekstsamler, så tilføjes den til listen.
