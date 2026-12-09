@@ -80,7 +80,7 @@ public class TemplateSplitter {
                     contentChars += b.text.length();
                 }
             }
-            content.add(new Crawler.Page(p.url, p.title, own));
+            content.add(new Crawler.Page(p.url, p.title, own, p.section));
         }
         return new Result(content, new ArrayList<>(template.values()), threshold, contentChars, templateChars);
     }

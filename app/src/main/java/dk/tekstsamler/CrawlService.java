@@ -51,6 +51,10 @@ public class CrawlService extends Service {
     public static final String EXTRA_SPLIT_TEMPLATE = "splitTemplate";
     public static final String EXTRA_THREADS = "threads";
     public static final String EXTRA_PARALLEL_SITES = "parallelSites";
+    public static final String EXTRA_SECTION_CAP = "sectionCap";
+    public static final String EXTRA_ONLY_UNDER_PATH = "onlyUnderPath";
+    /** Over så mange sider deles et website op i ét dokument pr. afsnit. */
+    private static final int SPLIT_OVER = 1000;
     public static final String ZIP_MIME = "application/zip";
 
     private static final String CHANNEL = "crawl";
@@ -88,6 +92,8 @@ public class CrawlService extends Service {
         o.splitTemplate = intent.getBooleanExtra(EXTRA_SPLIT_TEMPLATE, true);
         o.threads = intent.getIntExtra(EXTRA_THREADS, 4);
         o.parallelSites = intent.getIntExtra(EXTRA_PARALLEL_SITES, 2);
+        o.sectionCap = intent.getIntExtra(EXTRA_SECTION_CAP, 5000);
+        o.onlyUnderPath = intent.getBooleanExtra(EXTRA_ONLY_UNDER_PATH, true);
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Tekstsamler:crawl");
@@ -100,9 +106,9 @@ public class CrawlService extends Service {
 
     private static class Options {
         String fileName;
-        int max, threads, parallelSites;
+        int max, threads, parallelSites, sectionCap;
         long delay;
-        boolean keepMenus, countWords, skipStop, splitTemplate;
+        boolean keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath;
     }
 
     /** Fælles for alle websites i én kørsel. */
@@ -202,7 +208,9 @@ public class CrawlService extends Service {
         CrawlState.log("=== Starter " + label);
         StringBuilder summary = new StringBuilder();
         try {
-            Crawler.Result r = new Crawler(o.max, o.delay, o.keepMenus, o.threads).crawl(url, listener(label));
+            Crawler.Result r = new Crawler(o.max, o.delay, o.keepMenus, o.threads)
+                    .sectionCap(o.sectionCap).onlyUnderPath(o.onlyUnderPath)
+                    .crawl(url, listener(label));
             if (r.pages.isEmpty()) {
                 summary.append("–  ").append(url).append(": ingen tekst fundet\n");
                 CrawlState.log("Ingen tekst fundet på " + label);
@@ -215,29 +223,64 @@ public class CrawlService extends Service {
                 words = new WordCounter();
                 words.addPages(pages);
             }
-            ByteArrayOutputStream doc = new ByteArrayOutputStream();
-            DocxWriter.write(doc, r.startUrl, pages, words, o.skipStop, tpl);
-
-            String entry;
-            synchronized (job) { // kun én tråd må skrive i zip-filen ad gangen
-                String base = uniqueName(safeName(Crawler.siteKey(r.startUrl)), job.usedNames);
-                entry = base + ".docx";
-                job.zip.putNextEntry(new ZipEntry(entry));
-                doc.writeTo(job.zip);
-                job.zip.closeEntry();
-                if (words != null) {
-                    job.zip.putNextEntry(new ZipEntry(base + "_ordliste.csv"));
-                    job.zip.write(words.toCsv(o.skipStop));
-                    job.zip.closeEntry();
-                    job.allWords.addAll(words);
-                }
+            String siteName = Crawler.siteKey(r.startUrl) + (r.pathPrefix != null ? r.pathPrefix : "");
+            String base;
+            synchronized (job) {
+                base = uniqueName(safeName(siteName.replace('/', '_').replace(':', '_')), job.usedNames);
             }
+            boolean showSections = r.sections.size() > 1 || o.sectionCap > 0;
+            boolean split = r.sections.size() > 1 && r.pages.size() > SPLIT_OVER;
+            String entry;
+            if (!split) {
+                entry = base + ".docx";
+                ByteArrayOutputStream doc = new ByteArrayOutputStream();
+                DocxWriter.write(doc, r.startUrl, pages, words, o.skipStop, tpl, null,
+                        showSections ? r.sections : null, o.sectionCap);
+                addToZip(job, entry, doc.toByteArray());
+                if (words != null) addToZip(job, base + "_ordliste.csv", words.toCsv(o.skipStop));
+            } else {
+                // Stort website: én mappe med et overblik og ét dokument pr. afsnit
+                String folder = base + "/";
+                entry = folder;
+                ByteArrayOutputStream ov = new ByteArrayOutputStream();
+                DocxWriter.write(ov, r.startUrl, new ArrayList<>(), words, o.skipStop, tpl,
+                        "Overblik – " + r.pages.size() + " sider i " + r.sections.size() + " afsnit", r.sections, o.sectionCap);
+                addToZip(job, folder + "00_overblik.docx", ov.toByteArray());
+                if (words != null) addToZip(job, folder + "00_ordliste.csv", words.toCsv(o.skipStop));
+
+                java.util.LinkedHashMap<String, List<Crawler.Page>> bySection = new java.util.LinkedHashMap<>();
+                for (String sec : r.sections.keySet()) bySection.put(sec, new ArrayList<>());
+                for (Crawler.Page p : pages) bySection.computeIfAbsent(p.section, k -> new ArrayList<>()).add(p);
+                int nr = 1;
+                Set<String> used = new HashSet<>();
+                for (java.util.Map.Entry<String, List<Crawler.Page>> e : bySection.entrySet()) {
+                    if (e.getValue().isEmpty()) continue;
+                    String secName = e.getKey().isEmpty() ? "forside" : e.getKey().replace('/', '_');
+                    String file = folder + String.format(Locale.ROOT, "%02d_", nr++)
+                            + uniqueName(safeName(secName), used) + ".docx";
+                    ByteArrayOutputStream doc = new ByteArrayOutputStream();
+                    DocxWriter.write(doc, r.startUrl, e.getValue(), null, o.skipStop, null,
+                            "Afsnit: " + DocxWriter.sectionName(e.getKey()) + " (" + e.getValue().size() + " sider)", null, 0);
+                    addToZip(job, file, doc.toByteArray());
+                }
+                CrawlState.log(label + " – delt op i " + (nr - 1) + " dokumenter (ét pr. afsnit)");
+            }
+            if (words != null) synchronized (job) { job.allWords.addAll(words); }
             job.docs.incrementAndGet();
             job.pages.addAndGet(r.pages.size());
 
             summary.append("✓  ").append(entry).append(": ").append(r.pages.size()).append(" sider fra ").append(r.startUrl);
-            if (r.notFetched > 0) summary.append(" (grænsen blev nået)");
+            if (r.pathPrefix != null) summary.append(" (kun under ").append(r.pathPrefix).append("/)");
+            if (r.notFetched > 0) summary.append(" (grænsen for websitet blev nået)");
             summary.append('\n');
+            int skipped = 0, fullSections = 0;
+            for (int[] c : r.sections.values()) { skipped += c[1]; if (c[1] > 0) fullSections++; }
+            if (r.sections.size() > 1 || skipped > 0) {
+                summary.append("   ").append(r.sections.size()).append(" afsnit");
+                if (skipped > 0) summary.append(", ").append(fullSections).append(" nåede grænsen på ").append(o.sectionCap)
+                       .append(" sider (").append(skipped).append(" sider sprunget over)");
+                summary.append('\n');
+            }
             if (tpl != null) {
                 summary.append("   Skabelon: ").append(tpl.template.size()).append(" tekstblokke, ca. ")
                        .append(tpl.templatePercent()).append(" % af teksten\n");
@@ -256,6 +299,15 @@ public class CrawlService extends Service {
         } finally {
             job.summaries[idx] = summary.toString();
             CrawlState.siteFinished(label);
+        }
+    }
+
+    /** Kun én tråd må skrive i zip-filen ad gangen. */
+    private static void addToZip(Job job, String name, byte[] data) throws java.io.IOException {
+        synchronized (job) {
+            job.zip.putNextEntry(new ZipEntry(name));
+            job.zip.write(data);
+            job.zip.closeEntry();
         }
     }
 

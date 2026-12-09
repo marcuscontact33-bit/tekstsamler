@@ -45,9 +45,12 @@ public class Crawler {
     }
 
     public static class Page {
-        public final String url, title;
+        public final String url, title, section;
         public final List<Block> blocks;
-        public Page(String url, String title, List<Block> blocks) { this.url = url; this.title = title; this.blocks = blocks; }
+        public Page(String url, String title, List<Block> blocks) { this(url, title, blocks, ""); }
+        public Page(String url, String title, List<Block> blocks, String section) {
+            this.url = url; this.title = title; this.blocks = blocks; this.section = section;
+        }
     }
 
     public interface Listener {
@@ -60,7 +63,14 @@ public class Crawler {
         public final String startUrl;
         public final List<Page> pages;
         public final int notFetched;
-        Result(String startUrl, List<Page> pages, int notFetched) { this.startUrl = startUrl; this.pages = pages; this.notFetched = notFetched; }
+        /** Afsnit → {sider hentet, sider sprunget over pga. grænsen pr. afsnit}, i den rækkefølge de blev fundet. */
+        public final Map<String, int[]> sections;
+        /** Sti appen holdt sig under, eller null for hele sitet. */
+        public final String pathPrefix;
+        Result(String startUrl, List<Page> pages, int notFetched, Map<String, int[]> sections, String pathPrefix) {
+            this.startUrl = startUrl; this.pages = pages; this.notFetched = notFetched;
+            this.sections = sections; this.pathPrefix = pathPrefix;
+        }
     }
 
     private static final Set<String> SKIP_EXT = new HashSet<>(Arrays.asList(
@@ -84,6 +94,59 @@ public class Crawler {
     private final boolean keepMenus;
     private final int threads;
     private final int timeoutMs = 20000;
+    private int sectionCap = 0;            // 0 = ingen grænse pr. afsnit
+    private boolean onlyUnderPath = false;
+    private static final int MAX_QUEUE = 300000;
+
+    /** Højst så mange sider fra hvert afsnit af sitet (0 = ingen grænse). */
+    public Crawler sectionCap(int cap) { this.sectionCap = Math.max(0, cap); return this; }
+
+    /** Hent kun sider under start-adressens sti, fx forum.dk/biler/. */
+    public Crawler onlyUnderPath(boolean on) { this.onlyUnderPath = on; return this; }
+
+    /**
+     * Afsnittet en adresse hører til: stien uden selve siden, højst 2 niveauer.
+     * /annonce/12345 → "annonce", /forum/biler/traad-1 → "forum/biler", /om-os → "" (forside og løse sider).
+     */
+    public static String sectionOf(String url) {
+        try {
+            String path = new URI(url).getPath();
+            if (path == null) return "";
+            List<String> parts = new ArrayList<>();
+            for (String p : path.split("/")) if (!p.isEmpty()) parts.add(p);
+            if (parts.size() <= 1) return "";
+            List<String> dir = parts.subList(0, Math.min(2, parts.size() - 1));
+            return String.join("/", dir).toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Stien appen skal holde sig under, ud fra start-adressen ("/biler"), eller null. */
+    static String pathPrefixOf(String url) {
+        try {
+            String path = new URI(url).getPath();
+            if (path == null) return null;
+            int slash = path.lastIndexOf('/');
+            if (path.substring(slash + 1).contains(".")) path = path.substring(0, slash); // fx /biler/index.html
+            path = path.replaceAll("/+$", "");
+            return path.isEmpty() ? null : path;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static boolean underPrefix(String url, String prefix) {
+        if (prefix == null) return true;
+        try {
+            String path = new URI(url).getPath();
+            if (path == null) return false;
+            String lp = path.toLowerCase(Locale.ROOT), pp = prefix.toLowerCase(Locale.ROOT);
+            return lp.equals(pp) || lp.startsWith(pp + "/");
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
     public Crawler(int maxPages, long delayMs, boolean keepMenus) {
         this(maxPages, delayMs, keepMenus, 1);
@@ -256,10 +319,11 @@ public class Crawler {
         String finalUrl, title;
         List<Block> blocks;
         List<String> links;
-        Fetched(String url, long order) { this.url = url; this.order = order; }
+        final String section;
+        Fetched(String url, long order) { this.url = url; this.order = order; this.section = sectionOf(url); }
     }
 
-    private Fetched fetch(String url, long order, String site) {
+    private Fetched fetch(String url, long order, String site, String prefix) {
         Fetched f = new Fetched(url, order);
         try {
             Connection.Response r;
@@ -282,7 +346,7 @@ public class Crawler {
                 return f;
             }
             String finalUrl = normalize(r.url().toString());
-            if (finalUrl == null || !siteKey(finalUrl).equals(site)) {
+            if (finalUrl == null || !siteKey(finalUrl).equals(site) || !underPrefix(finalUrl, prefix)) {
                 f.skip = "";
                 return f;
             }
@@ -297,7 +361,7 @@ public class Crawler {
                 String href = a.attr("href").trim();
                 if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
                 String n = normalize(a.absUrl("href"));
-                if (n != null && isPageOnSite(n, site)) links.add(n);
+                if (n != null && isPageOnSite(n, site) && underPrefix(n, prefix)) links.add(n);
             }
             f.finalUrl = finalUrl;
             f.title = title;
@@ -325,6 +389,8 @@ public class Crawler {
         }
         startUrl = first.url().toString();
         final String site = siteKey(startUrl);
+        final String prefix = onlyUnderPath ? pathPrefixOf(startUrl) : null;
+        if (prefix != null) l.onLog("Henter kun sider under " + prefix + "/");
 
         Robots robots;
         try {
@@ -346,6 +412,8 @@ public class Crawler {
         Deque<String> sitemap = new ArrayDeque<>(sitemapUrls(startUrl, robots, l));
 
         List<Fetched> done = new ArrayList<>();
+        Map<String, Integer> taken = new HashMap<>();            // afsnit → sider hentet eller i gang
+        Map<String, int[]> sections = new java.util.LinkedHashMap<>(); // afsnit → {hentet, sprunget over}
         Set<String> fingerprints = new HashSet<>();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         ExecutorCompletionService<Fetched> ecs = new ExecutorCompletionService<>(pool);
@@ -357,8 +425,9 @@ public class Crawler {
                     if (queue.isEmpty()) {
                         if (sitemap.isEmpty() || inFlight > 0) break; // vent på links fra igangværende sider først
                         String n = normalize(sitemap.poll());
-                        if (n != null && !seen.contains(n) && isPageOnSite(n, site)) {
+                        if (n != null && !seen.contains(n) && isPageOnSite(n, site) && underPrefix(n, prefix)) {
                             seen.add(n);
+                            if (sectionFull(n, taken, sections)) continue;
                             order.put(n, nextOrder++);
                             queue.add(n);
                         }
@@ -369,8 +438,10 @@ public class Crawler {
                         l.onLog("Spring over (robots.txt): " + url);
                         continue;
                     }
+                    if (sectionFull(url, taken, sections)) continue;
                     final long ord = order.get(url);
-                    ecs.submit(() -> fetch(url, ord, site));
+                    taken.merge(sectionOf(url), 1, Integer::sum);
+                    ecs.submit(() -> fetch(url, ord, site, prefix));
                     inFlight++;
                 }
                 if (inFlight == 0) break; // intet mere at hente (eller grænsen er nået)
@@ -380,6 +451,7 @@ public class Crawler {
                 inFlight--;
                 Fetched f = fut.get();
                 if (f.skip != null) {
+                    taken.merge(f.section, -1, Integer::sum); // pladsen i afsnittet bruges til en anden side
                     if (!f.skip.isEmpty()) l.onLog(f.skip);
                     continue;
                 }
@@ -387,14 +459,19 @@ public class Crawler {
                 for (String n : f.links) {
                     if (!seen.contains(n)) {
                         seen.add(n);
+                        if (sectionFull(n, taken, sections)) continue;
+                        if (queue.size() >= MAX_QUEUE) continue;
                         order.put(n, nextOrder++);
                         queue.add(n);
                     }
                 }
-                if (!fingerprints.add(fingerprint(f.blocks))) continue; // samme indhold under en anden adresse
-                if (done.size() >= maxPages) continue;
+                if (!fingerprints.add(fingerprint(f.blocks)) || done.size() >= maxPages) {
+                    taken.merge(f.section, -1, Integer::sum);
+                    continue; // samme indhold under en anden adresse
+                }
                 done.add(f);
-                l.onPage(done.size(), new Page(f.finalUrl, f.title, f.blocks));
+                sections.computeIfAbsent(f.section, k -> new int[2])[0]++;
+                l.onPage(done.size(), new Page(f.finalUrl, f.title, f.blocks, f.section));
             }
         } finally {
             pool.shutdownNow();
@@ -403,9 +480,21 @@ public class Crawler {
         // Sorter siderne i den rækkefølge de blev fundet, så dokumentet følger sitets opbygning
         done.sort((a, b) -> Long.compare(a.order, b.order));
         List<Page> pages = new ArrayList<>(done.size());
-        for (Fetched f : done) pages.add(new Page(f.finalUrl, f.title, f.blocks));
+        for (Fetched f : done) pages.add(new Page(f.finalUrl, f.title, f.blocks, f.section));
         boolean limitReached = done.size() >= maxPages && (!queue.isEmpty() || !sitemap.isEmpty());
-        return new Result(startUrl, pages, limitReached ? Math.max(1, queue.size()) : 0);
+        int skippedBySection = 0;
+        for (int[] c : sections.values()) skippedBySection += c[1];
+        if (skippedBySection > 0) l.onLog(skippedBySection + " sider sprunget over pga. grænsen på " + sectionCap + " pr. afsnit");
+        return new Result(startUrl, pages, limitReached ? Math.max(1, queue.size()) : 0, sections, prefix);
+    }
+
+    /** Er afsnittet fyldt op? Så tælles siden som sprunget over. */
+    private boolean sectionFull(String url, Map<String, Integer> taken, Map<String, int[]> sections) {
+        if (sectionCap <= 0) return false;
+        String sec = sectionOf(url);
+        if (taken.getOrDefault(sec, 0) < sectionCap) return false;
+        sections.computeIfAbsent(sec, k -> new int[2])[1]++;
+        return true;
     }
 
     private static String fingerprint(List<Block> blocks) throws Exception {

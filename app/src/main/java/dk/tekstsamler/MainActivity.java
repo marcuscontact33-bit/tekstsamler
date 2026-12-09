@@ -37,8 +37,8 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
 
-    private EditText urlField, nameField, maxField, delayField, threadsField, sitesField;
-    private CheckBox keepMenus, countWords, skipStop, splitTemplate;
+    private EditText urlField, nameField, maxField, delayField, threadsField, sitesField, sectionField;
+    private CheckBox keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath;
     private Button addButton, startButton, openButton, shareButton;
     private LinearLayout sitesList;
     private TextView sitesHeader, statusText, logText;
@@ -59,6 +59,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("indstillinger", MODE_PRIVATE);
+        if (!prefs.contains("sectionCap") && "1000".equals(prefs.getString("max", null))) {
+            prefs.edit().putString("max", "20000").apply(); // ny standard fra version 1.5
+        }
         String saved = prefs.getString("sites", prefs.getString("url", ""));
         for (String s : saved.split("\n")) if (!s.trim().isEmpty()) sites.add(s.trim());
         setContentView(buildUi());
@@ -179,9 +182,10 @@ public class MainActivity extends Activity {
         if (name.isEmpty()) name = defaultName();
         name = CrawlService.safeName(name.replaceAll("(?i)\\.zip$", "")) + ".zip";
 
-        int max = parseInt(maxField.getText().toString(), 1000);
+        int max = parseInt(maxField.getText().toString(), 20000);
         if (max < 1) max = 1;
-        if (max > 100000) max = 100000;
+        if (max > 200000) max = 200000;
+        int sectionCap = Math.max(0, parseInt(sectionField.getText().toString(), 5000));
         long delay = Math.round(parseDouble(delayField.getText().toString(), 0.5) * 1000);
         if (delay < 0) delay = 0;
         int threads = Math.max(1, Math.min(10, parseInt(threadsField.getText().toString(), 4)));
@@ -191,6 +195,8 @@ public class MainActivity extends Activity {
 
         prefs.edit().putString("max", String.valueOf(max))
                 .putString("threads", String.valueOf(threads))
+                .putString("sectionCap", String.valueOf(sectionCap))
+                .putBoolean("onlyUnderPath", onlyUnderPath.isChecked())
                 .putString("parallelSites", String.valueOf(parallelSites))
                 .putString("delay", delayField.getText().toString())
                 .putBoolean("keepMenus", keepMenus.isChecked())
@@ -206,6 +212,8 @@ public class MainActivity extends Activity {
                 .putExtra(CrawlService.EXTRA_MAX, max)
                 .putExtra(CrawlService.EXTRA_DELAY, delay)
                 .putExtra(CrawlService.EXTRA_THREADS, threads)
+                .putExtra(CrawlService.EXTRA_SECTION_CAP, sectionCap)
+                .putExtra(CrawlService.EXTRA_ONLY_UNDER_PATH, onlyUnderPath.isChecked())
                 .putExtra(CrawlService.EXTRA_PARALLEL_SITES, parallelSites)
                 .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked())
                 .putExtra(CrawlService.EXTRA_COUNT_WORDS, countWords.isChecked())
@@ -259,6 +267,8 @@ public class MainActivity extends Activity {
         maxField.setEnabled(!running);
         delayField.setEnabled(!running);
         threadsField.setEnabled(!running);
+        sectionField.setEnabled(!running);
+        onlyUnderPath.setEnabled(!running);
         sitesField.setEnabled(!running);
         keepMenus.setEnabled(!running);
         countWords.setEnabled(!running);
@@ -343,10 +353,10 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout c1 = column(), c2 = column();
-        c1.addView(label("Højst sider pr. website"));
+        c1.addView(label("Højst sider pr. website i alt"));
         maxField = new EditText(this);
         maxField.setInputType(InputType.TYPE_CLASS_NUMBER);
-        maxField.setText(prefs.getString("max", "1000"));
+        maxField.setText(prefs.getString("max", "20000"));
         c1.addView(maxField);
         c2.addView(label("Pause mellem sider (sek.)"));
         delayField = new EditText(this);
@@ -374,6 +384,27 @@ public class MainActivity extends Activity {
         row2.addView(c3);
         row2.addView(c4);
         root.addView(row2);
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout c5 = column(), c6 = column();
+        c5.addView(label("Højst sider pr. afsnit (0 = ingen grænse)"));
+        sectionField = new EditText(this);
+        sectionField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        sectionField.setText(prefs.getString("sectionCap", "5000"));
+        c5.addView(sectionField);
+        TextView sectionHelp = new TextView(this);
+        sectionHelp.setText("Afsnit findes ud fra adresserne, fx /forum/biler/ eller /annonce/. Store websites bliver delt i ét dokument pr. afsnit.");
+        sectionHelp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        c6.addView(sectionHelp);
+        row3.addView(c5);
+        row3.addView(c6);
+        root.addView(row3);
+
+        onlyUnderPath = new CheckBox(this);
+        onlyUnderPath.setText("Hent kun sider under den indtastede adresse (fx forum.dk/biler/ → kun /biler/)");
+        onlyUnderPath.setChecked(prefs.getBoolean("onlyUnderPath", true));
+        root.addView(onlyUnderPath);
 
         keepMenus = new CheckBox(this);
         keepMenus.setText("Medtag menuer, sidehoved og sidefod");

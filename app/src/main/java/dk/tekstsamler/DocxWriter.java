@@ -27,6 +27,18 @@ public class DocxWriter {
     public static void write(OutputStream os, String startUrl, List<Crawler.Page> pages,
                              WordCounter words, boolean skipStopWords,
                              TemplateSplitter.Result template) throws IOException {
+        write(os, startUrl, pages, words, skipStopWords, template, null, null, 0);
+    }
+
+    /**
+     * @param subtitle  fx "Afsnit: forum/biler" når dokumentet kun er ét afsnit (eller null)
+     * @param sections  afsnit → {hentet, sprunget over} der vises som tabel (eller null)
+     * @param sectionCap grænsen pr. afsnit (0 = ingen)
+     */
+    public static void write(OutputStream os, String startUrl, List<Crawler.Page> pages,
+                             WordCounter words, boolean skipStopWords,
+                             TemplateSplitter.Result template, String subtitle,
+                             java.util.Map<String, int[]> sections, int sectionCap) throws IOException {
         ZipOutputStream zip = new ZipOutputStream(os);
         Writer w = new OutputStreamWriter(zip, StandardCharsets.UTF_8);
 
@@ -57,13 +69,22 @@ public class DocxWriter {
         String host = Crawler.siteKey(startUrl);
         String date = new SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.ROOT).format(new Date());
         para(w, "Title", "Tekst fra " + host);
+        if (subtitle != null) para(w, "Heading2", subtitle);
         para(w, null, "Hentet " + date + " fra " + startUrl);
-        para(w, null, "Antal sider: " + pages.size());
+        if (sections != null) {
+            int total = 0;
+            for (int[] c : sections.values()) total += c[0];
+            para(w, null, "Antal sider: " + total + " i " + sections.size() + " afsnit");
+        } else {
+            para(w, null, "Antal sider: " + pages.size());
+        }
         para(w, "Heading1", "Indhold");
+        if (sections != null) para(w, null, "Afsnit");
         if (words != null) para(w, null, "Ordoptælling");
         if (template != null) para(w, null, "Skabelontekst (går igen på mange sider)");
         for (int i = 0; i < pages.size(); i++) para(w, null, (i + 1) + ". " + pages.get(i).title);
 
+        if (sections != null) sectionsSection(w, sections, sectionCap);
         if (words != null) wordSection(w, words, skipStopWords, template != null);
         if (template != null) templateSection(w, template);
 
@@ -103,6 +124,35 @@ public class DocxWriter {
         zip.flush();
     }
 
+    public static String sectionName(String section) {
+        return section.isEmpty() ? "Forside og løse sider" : "/" + section + "/";
+    }
+
+    private static void sectionsSection(Writer w, java.util.Map<String, int[]> sections, int cap) throws IOException {
+        w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+        para(w, "Heading1", "Afsnit");
+        para(w, null, "Sitet er delt op i afsnit ud fra adresserne (fx /forum/biler/ eller /annonce/)."
+                + (cap > 0 ? " Der er hentet højst " + cap + " sider fra hvert afsnit; \"Sprunget over\" er sider appen fandt, men ikke hentede pga. grænsen." : ""));
+        int[] widths = {5300, 1900, 1900};
+        tableStart(w, widths);
+        row(w, widths, true, 1, "Afsnit", "Sider hentet", "Sprunget over");
+        for (java.util.Map.Entry<String, int[]> e : sections.entrySet()) {
+            row(w, widths, false, 1, sectionName(e.getKey()), String.valueOf(e.getValue()[0]),
+                    e.getValue()[1] > 0 ? String.valueOf(e.getValue()[1]) : "");
+        }
+        w.write("</w:tbl>");
+    }
+
+    private static void tableStart(Writer w, int[] widths) throws IOException {
+        w.write("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
+        for (String b : new String[]{"top", "left", "bottom", "right", "insideH", "insideV"}) {
+            w.write("<w:" + b + " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>");
+        }
+        w.write("</w:tblBorders><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
+        for (int x : widths) w.write("<w:gridCol w:w=\"" + x + "\"/>");
+        w.write("</w:tblGrid>");
+    }
+
     private static void templateSection(Writer w, TemplateSplitter.Result t) throws IOException {
         w.write("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
         para(w, "Heading1", "Skabelontekst (går igen på mange sider)");
@@ -133,31 +183,25 @@ public class DocxWriter {
                 + (contentOnly ? " i sidernes eget indhold – skabelonteksten er ikke talt med." : " på websitet."));
 
         int[] widths = {1300, 4200, 1600, 2000};
-        w.write("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
-        for (String b : new String[]{"top", "left", "bottom", "right", "insideH", "insideV"}) {
-            w.write("<w:" + b + " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>");
-        }
-        w.write("</w:tblBorders><w:tblCellMar><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>");
-        for (int x : widths) w.write("<w:gridCol w:w=\"" + x + "\"/>");
-        w.write("</w:tblGrid>");
-        row(w, widths, true, "Nr.", "Ord", "Antal", "Andel (%)");
+        tableStart(w, widths);
+        row(w, widths, true, 2, "Nr.", "Ord", "Antal", "Andel (%)");
         for (int i = 0; i < n; i++) {
             WordCounter.Entry e = list.get(i);
-            row(w, widths, false, String.valueOf(i + 1), e.word, String.valueOf(e.count), words.percent(e.count));
+            row(w, widths, false, 2, String.valueOf(i + 1), e.word, String.valueOf(e.count), words.percent(e.count));
         }
         w.write("</w:tbl>");
     }
 
     private static final int TOP = 100;
 
-    private static void row(Writer w, int[] widths, boolean header, String... cells) throws IOException {
+    private static void row(Writer w, int[] widths, boolean header, int rightFrom, String... cells) throws IOException {
         w.write("<w:tr>");
         if (header) w.write("<w:trPr><w:tblHeader/></w:trPr>");
         for (int i = 0; i < cells.length; i++) {
             w.write("<w:tc><w:tcPr><w:tcW w:w=\"" + widths[i] + "\" w:type=\"dxa\"/>");
             if (header) w.write("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D9E2F3\"/>");
             w.write("</w:tcPr><w:p><w:pPr><w:spacing w:after=\"0\"/>");
-            if (i >= 2) w.write("<w:jc w:val=\"right\"/>");
+            if (i >= rightFrom) w.write("<w:jc w:val=\"right\"/>");
             w.write("</w:pPr><w:r>");
             if (header) w.write("<w:rPr><w:b/></w:rPr>");
             w.write("<w:t xml:space=\"preserve\">" + esc(cells[i]) + "</w:t></w:r></w:p></w:tc>");
