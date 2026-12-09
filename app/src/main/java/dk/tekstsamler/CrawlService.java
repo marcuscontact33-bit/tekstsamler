@@ -232,14 +232,14 @@ public class CrawlService extends Service {
             }
             // Skabelonteksten findes altid, så den kan holdes ude af ordoptællingen –
             // også når den ikke skal vises adskilt i dokumentet.
-            TemplateSplitter.Result split = (o.splitTemplate || o.countWords) ? TemplateSplitter.split(r.pages) : null;
-            TemplateSplitter.Result tpl = o.splitTemplate ? split : null;
+            TemplateSplitter.Result found = (o.splitTemplate || o.countWords) ? TemplateSplitter.split(r.pages) : null;
+            TemplateSplitter.Result tpl = o.splitTemplate ? found : null;
             List<Crawler.Page> pages = tpl != null ? tpl.pages : r.pages;
             WordCounter words = null;
             if (o.countWords) {
                 words = new WordCounter();
-                words.addPages(split != null ? split.pages : r.pages);
-                words.contentOnly = split != null;
+                words.addPages(found != null ? found.pages : r.pages);
+                words.contentOnly = found != null;
             }
             String siteName = Crawler.siteKey(r.startUrl) + (r.pathPrefix != null ? r.pathPrefix : "");
             String base;
