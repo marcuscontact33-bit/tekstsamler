@@ -55,6 +55,7 @@ public class CrawlService extends Service {
     public static final String EXTRA_ONLY_UNDER_PATH = "onlyUnderPath";
     public static final String EXTRA_MONTHS = "months";
     public static final String EXTRA_ANONYMIZE = "anonymize";
+    public static final String EXTRA_BROWSER = "browser";
     /** Over så mange sider deles et website op i ét dokument pr. afsnit. */
     private static final int SPLIT_OVER = 1000;
     /** Højst så mange sider i ét dokument, når en skabelon bruges på rigtig mange sider. */
@@ -100,6 +101,7 @@ public class CrawlService extends Service {
         o.onlyUnderPath = intent.getBooleanExtra(EXTRA_ONLY_UNDER_PATH, true);
         o.months = intent.getIntExtra(EXTRA_MONTHS, 24);
         o.anonymize = intent.getBooleanExtra(EXTRA_ANONYMIZE, true);
+        o.useBrowser = intent.getBooleanExtra(EXTRA_BROWSER, true);
         DocxWriter.hideUrls = o.anonymize;
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -115,7 +117,7 @@ public class CrawlService extends Service {
         String fileName;
         int max, threads, parallelSites, sectionCap, months;
         long delay;
-        boolean keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath, anonymize;
+        boolean keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath, anonymize, useBrowser;
     }
 
     /** Fælles for alle websites i én kørsel. */
@@ -126,6 +128,7 @@ public class CrawlService extends Service {
         final Set<String> usedNames = new HashSet<>();
         final String[] summaries;
         final AtomicInteger docs = new AtomicInteger(), pages = new AtomicInteger();
+        WebRenderer browser;
         Job(Options o, ZipOutputStream zip, int sites) { this.o = o; this.zip = zip; this.summaries = new String[sites]; }
     }
 
@@ -152,6 +155,10 @@ public class CrawlService extends Service {
             try (OutputStream os = new java.io.FileOutputStream(tmp);
                  ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(os))) {
                 job = new Job(o, zip, urls.size());
+                if (o.useBrowser) {
+                    job.browser = WebRenderer.create(this, 3);
+                    if (job.browser == null) CrawlState.log("Den indbyggede browser er ikke tilgængelig – sider der kræver JavaScript hentes uden");
+                }
 
                 // Flere websites på én gang
                 ExecutorService sitePool = Executors.newFixedThreadPool(Math.max(1, Math.min(o.parallelSites, urls.size())),
@@ -166,6 +173,7 @@ public class CrawlService extends Service {
                     try { f.get(); } catch (Exception ignored) { }
                 }
                 sitePool.shutdown();
+                if (job.browser != null) job.browser.destroy();
 
                 for (String line : job.summaries) if (line != null) summary.append(line);
                 if (o.countWords && job.docs.get() > 1) {
@@ -242,7 +250,7 @@ public class CrawlService extends Service {
         try {
             Crawler.Result r = new Crawler(o.max, o.delay, o.keepMenus, o.threads)
                     .sectionCap(o.sectionCap).onlyUnderPath(o.onlyUnderPath)
-                    .monthsBack(o.months).anonymize(o.anonymize)
+                    .monthsBack(o.months).anonymize(o.anonymize).renderer(job.browser)
                     .crawl(url, listener(label));
             if (r.pages.isEmpty()) {
                 summary.append("–  ").append(url).append(": ingen tekst fundet\n");

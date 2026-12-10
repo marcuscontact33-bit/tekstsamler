@@ -520,13 +520,63 @@ public class Crawler {
         String skip;               // besked hvis siden springes over
         String finalUrl, title, city, lang, crumb;
         java.time.LocalDate date;
-        boolean tooOld, listing, profile;
+        boolean tooOld, listing, profile, rendered;
         int linkCount;
         List<Block> blocks;
         List<String> links;
         final String section;
         Fetched(String url, long order, String section) { this.url = url; this.order = order; this.section = section; }
     }
+
+    /** Henter titel, links, dato, tekst m.m. fra en side. Returnerer antal tegn tekst. */
+    private int process(Fetched f, Document doc, String finalUrl, String site, String prefix) {
+        String title = doc.title().trim();
+        if (title.isEmpty()) {
+            Element h1 = doc.selectFirst("h1");
+            title = h1 != null && !h1.text().isEmpty() ? h1.text() : finalUrl;
+        }
+        List<String> links = new ArrayList<>();
+        for (Element a : doc.select("a[href]")) {
+            String href = a.attr("href").trim();
+            if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
+            String n = cleanUrl(normalize(a.absUrl("href")));   // søge-/filter-/profillinks tælles ikke med
+            if (n != null && isPageOnSite(n, site) && underPrefix(n, prefix)) links.add(n);
+        }
+        f.finalUrl = finalUrl;
+        f.links = links;
+        f.date = Metadata.findDate(doc);                       // før scripts fjernes (JSON-LD)
+        f.crumb = Metadata.findCrumb(doc, doc.selectFirst("h1") != null ? doc.selectFirst("h1").text() : title);
+        f.profile = Metadata.isProfileUrl(finalUrl);
+        Set<String> authors = anonymize ? Metadata.findAuthors(doc) : null; // før menuer fjernes
+        if (anonymize && f.profile) authors.addAll(Metadata.profileNames(finalUrl, doc)); // profilens eget brugernavn
+        List<Block> blocks = extract(doc, keepMenus);
+        f.city = Metadata.findCity(title, blocks);
+        f.lang = Metadata.findLanguage(blocks);
+        if (anonymize) {
+            blocks = Metadata.scrub(blocks, authors);
+            title = Metadata.scrub(title, authors);
+            if (f.crumb != null) f.crumb = Metadata.scrub(f.crumb, authors);
+        }
+        f.title = title;
+        f.blocks = blocks;
+        f.tooOld = minDate != null && f.date != null && f.date.isBefore(minDate);
+        int chars = 0;
+        for (Block b : blocks) chars += b.text.length();
+        f.listing = links.size() >= 20 && chars < links.size() * 80; // mest links, lidt tekst
+        return chars;
+    }
+
+    /** Åbner en side i en rigtig browser (med JavaScript) og returnerer den færdige HTML, eller null. */
+    public interface Renderer {
+        String render(String url) throws Exception;
+    }
+
+    private Renderer renderer;
+    /** Sider med færre tegn tekst end dette, og med JavaScript, åbnes i browseren. */
+    private static final int JS_MIN_CHARS = 400;
+
+    /** Brug en browser til sider der kræver JavaScript (null = slået fra). */
+    public Crawler renderer(Renderer r) { this.renderer = r; return this; }
 
     private Fetched fetch(String url, long order, String section, String site, String prefix) {
         Fetched f = new Fetched(url, order, section);
@@ -556,39 +606,22 @@ public class Crawler {
                 return f;
             }
             Document doc = r.parse();
-            String title = doc.title().trim();
-            if (title.isEmpty()) {
-                Element h1 = doc.selectFirst("h1");
-                title = h1 != null && !h1.text().isEmpty() ? h1.text() : finalUrl;
+            int scripts = doc.select("script").size();
+            int chars = process(f, doc, finalUrl, site, prefix);
+            // Næsten ingen tekst, men JavaScript: siden bygges først i browseren – åbn den i den indbyggede browser
+            if (renderer != null && scripts > 0 && chars < JS_MIN_CHARS) {
+                String html = renderer.render(finalUrl);
+                if (html != null && !html.isEmpty()) {
+                    Document rendered = Jsoup.parse(html, finalUrl);
+                    Fetched g = new Fetched(url, order, section);
+                    int c2 = process(g, rendered, finalUrl, site, prefix);
+                    if (c2 > chars) {
+                        f.finalUrl = g.finalUrl; f.links = g.links; f.date = g.date; f.crumb = g.crumb; f.profile = g.profile;
+                        f.city = g.city; f.lang = g.lang; f.title = g.title; f.blocks = g.blocks; f.tooOld = g.tooOld;
+                        f.listing = g.listing; f.rendered = true;
+                    }
+                }
             }
-            List<String> links = new ArrayList<>();
-            for (Element a : doc.select("a[href]")) {
-                String href = a.attr("href").trim();
-                if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) continue;
-                String n = cleanUrl(normalize(a.absUrl("href")));   // søge-/filter-/profillinks tælles ikke med
-                if (n != null && isPageOnSite(n, site) && underPrefix(n, prefix)) links.add(n);
-            }
-            f.finalUrl = finalUrl;
-            f.links = links;
-            f.date = Metadata.findDate(doc);                       // før scripts fjernes (JSON-LD)
-            f.crumb = Metadata.findCrumb(doc, doc.selectFirst("h1") != null ? doc.selectFirst("h1").text() : title);
-            f.profile = Metadata.isProfileUrl(finalUrl);
-            Set<String> authors = anonymize ? Metadata.findAuthors(doc) : null; // før menuer fjernes
-            if (anonymize && f.profile) authors.addAll(Metadata.profileNames(finalUrl, doc)); // profilens eget brugernavn
-            List<Block> blocks = extract(doc, keepMenus);
-            f.city = Metadata.findCity(title, blocks);
-            f.lang = Metadata.findLanguage(blocks);
-            if (anonymize) {
-                blocks = Metadata.scrub(blocks, authors);
-                title = Metadata.scrub(title, authors);
-                if (f.crumb != null) f.crumb = Metadata.scrub(f.crumb, authors);
-            }
-            f.title = title;
-            f.blocks = blocks;
-            f.tooOld = minDate != null && f.date != null && f.date.isBefore(minDate);
-            int chars = 0;
-            for (Block b : blocks) chars += b.text.length();
-            f.listing = links.size() >= 20 && chars < links.size() * 80; // mest links, lidt tekst
         } catch (Throwable e) {
             f.skip = "Fejl: " + url + " (" + e.getMessage() + ")";
         } finally {
@@ -701,7 +734,7 @@ public class Crawler {
         Map<String, Integer> taken = new HashMap<>();            // afsnit → sider hentet eller i gang
         Map<String, Integer> partTaken = new HashMap<>();        // brødkrumme-del → sider gemt
         Map<String, Integer> partSkipped = new HashMap<>();
-        int profiles = 0;
+        int profiles = 0, renderedPages = 0;
         Map<String, int[]> sections = new java.util.LinkedHashMap<>(); // afsnit → {-, sprunget over}
         LongSet fingerprints = new LongSet();
         Map<String, Block> internBlocks = new HashMap<>(); // samme tekst på mange sider gemmes kun én gang
@@ -790,6 +823,7 @@ public class Crawler {
                     continue;
                 }
                 if (f.date == null) undated++;
+                if (f.rendered) renderedPages++;
                 done.add(f);
                 Page p = new Page(f.finalUrl, f.title, f.blocks, f.section);
                 l.onPage(done.size(), p);
@@ -839,6 +873,7 @@ public class Crawler {
         if (listings > 0) l.onLog(listings + " oversigtssider (mest links) brugt til at finde sider, men ikke gemt");
         if (tooOld > 0) l.onLog(tooOld + " sider var ældre end grænsen og er ikke gemt");
         if (memoryLow) l.onLog("Stoppede tidligt pga. hukommelsen – resultatet er det, der nåede at blive hentet");
+        if (renderedPages > 0) l.onLog(renderedPages + " sider krævede JavaScript og blev åbnet i den indbyggede browser");
         Result res = new Result(startUrl, pages, limitReached ? Math.max(1, pending.size) : 0, sections, prefix);
         res.memoryStopped = memoryLow;
         res.tooOld = tooOld;

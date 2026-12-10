@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     private EditText urlField, nameField, maxField, delayField, threadsField, sitesField, sectionField, monthsField;
-    private CheckBox keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath, anonymize;
+    private CheckBox keepMenus, countWords, skipStop, splitTemplate, onlyUnderPath, anonymize, useBrowser;
     private Button addButton, startButton, openButton, shareButton, crashButton;
     private String crashReport;
     private LinearLayout sitesList;
@@ -269,6 +269,7 @@ public class MainActivity extends Activity {
                 .putString("sectionCap", String.valueOf(sectionCap))
                 .putString("months", String.valueOf(months))
                 .putBoolean("anonymize", anonymize.isChecked())
+                .putBoolean("browser", useBrowser.isChecked())
                 .putBoolean("onlyUnderPath", onlyUnderPath.isChecked())
                 .putString("parallelSites", String.valueOf(parallelSites))
                 .putString("delay", delayField.getText().toString())
@@ -289,6 +290,7 @@ public class MainActivity extends Activity {
                 .putExtra(CrawlService.EXTRA_SECTION_CAP, sectionCap)
                 .putExtra(CrawlService.EXTRA_MONTHS, months)
                 .putExtra(CrawlService.EXTRA_ANONYMIZE, anonymize.isChecked())
+                .putExtra(CrawlService.EXTRA_BROWSER, useBrowser.isChecked())
                 .putExtra(CrawlService.EXTRA_ONLY_UNDER_PATH, onlyUnderPath.isChecked())
                 .putExtra(CrawlService.EXTRA_PARALLEL_SITES, parallelSites)
                 .putExtra(CrawlService.EXTRA_KEEP_MENUS, keepMenus.isChecked())
@@ -354,6 +356,7 @@ public class MainActivity extends Activity {
         sectionField.setEnabled(!running);
         monthsField.setEnabled(!running);
         anonymize.setEnabled(!running);
+        useBrowser.setEnabled(!running);
         onlyUnderPath.setEnabled(!running);
         sitesField.setEnabled(!running);
         keepMenus.setEnabled(!running);
@@ -502,6 +505,11 @@ public class MainActivity extends Activity {
         anonymize.setText("Anonymisér: fjern telefonnumre, mails, links og navne, før filen gemmes");
         anonymize.setChecked(prefs.getBoolean("anonymize", true));
         root.addView(anonymize);
+
+        useBrowser = new CheckBox(this);
+        useBrowser.setText("Åbn sider der kræver JavaScript i en indbygget browser (langsommere for de sider)");
+        useBrowser.setChecked(prefs.getBoolean("browser", true));
+        root.addView(useBrowser);
 
         keepMenus = new CheckBox(this);
         keepMenus.setText("Medtag menuer, sidehoved og sidefod");
