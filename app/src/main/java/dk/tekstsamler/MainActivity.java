@@ -217,6 +217,14 @@ public class MainActivity extends Activity {
                 });
                 row.addView(btn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
             } else {
+                // Åbn sitet i appens lille browser (svar "over 18", accepter cookies, log ind)
+                Button open = new Button(this, null, android.R.attr.borderlessButtonStyle);
+                open.setText("Åbn");
+                open.setContentDescription("Åbn " + label + " i appens browser");
+                final String siteUrl = sites.get(i);
+                open.setOnClickListener(v -> startActivity(new Intent(this, BrowserActivity.class)
+                        .putExtra(BrowserActivity.EXTRA_URL, siteUrl)));
+                row.addView(open, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
                 btn.setText("✕");
                 btn.setContentDescription("Fjern " + sites.get(i));
                 btn.setOnClickListener(v -> {
@@ -231,7 +239,8 @@ public class MainActivity extends Activity {
         }
         sitesHeader.setText(sites.isEmpty()
                 ? "Ingen websites tilføjet endnu"
-                : sites.size() + (sites.size() == 1 ? " website" : " websites") + " – ét dokument pr. website");
+                : sites.size() + (sites.size() == 1 ? " website" : " websites") + " – ét dokument pr. website. "
+                  + "Spørger et site om alder, cookies eller login: tryk \"Åbn\" og svar én gang.");
     }
 
     // ---------------------------------------------------------------- handlinger

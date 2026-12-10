@@ -129,6 +129,8 @@ public class CrawlService extends Service {
         final String[] summaries;
         final AtomicInteger docs = new AtomicInteger(), pages = new AtomicInteger();
         WebRenderer browser;
+        Crawler.CookieSource cookies;
+        String userAgent;
         Job(Options o, ZipOutputStream zip, int sites) { this.o = o; this.zip = zip; this.summaries = new String[sites]; }
     }
 
@@ -155,6 +157,14 @@ public class CrawlService extends Service {
             try (OutputStream os = new java.io.FileOutputStream(tmp);
                  ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(os))) {
                 job = new Job(o, zip, urls.size());
+                // Cookies fra den indbyggede browser (svar på "over 18", cookie-accept, login) sendes med
+                try {
+                    final android.webkit.CookieManager cm = onMain(android.webkit.CookieManager::getInstance);
+                    job.cookies = u -> cm.getCookie(u);
+                    job.userAgent = android.webkit.WebSettings.getDefaultUserAgent(this);
+                } catch (Throwable e) {
+                    CrawlState.log("Kunne ikke læse gemte cookies: " + e.getMessage());
+                }
                 if (o.useBrowser) {
                     job.browser = WebRenderer.create(this, 3);
                     if (job.browser == null) CrawlState.log("Den indbyggede browser er ikke tilgængelig – sider der kræver JavaScript hentes uden");
@@ -251,6 +261,7 @@ public class CrawlService extends Service {
             Crawler.Result r = new Crawler(o.max, o.delay, o.keepMenus, o.threads)
                     .sectionCap(o.sectionCap).onlyUnderPath(o.onlyUnderPath)
                     .monthsBack(o.months).anonymize(o.anonymize).renderer(job.browser)
+                    .cookies(job.cookies).userAgent(job.userAgent)
                     .crawl(url, listener(label));
             if (r.pages.isEmpty()) {
                 summary.append("–  ").append(url).append(": ingen tekst fundet\n");
@@ -414,6 +425,13 @@ public class CrawlService extends Service {
         if (s == null) return "";
         String t = s.replace('\n', ' ').replace('\r', ' ');
         return t.contains(";") || t.contains("\"") ? "\"" + t.replace("\"", "\"\"") + "\"" : t;
+    }
+
+    /** Kører noget på hovedtråden og venter på svaret (WebView-ting skal startes derfra). */
+    private static <T> T onMain(java.util.concurrent.Callable<T> task) throws Exception {
+        java.util.concurrent.FutureTask<T> ft = new java.util.concurrent.FutureTask<>(task);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(ft);
+        return ft.get(15, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     private interface DocWriter { void write(OutputStream os) throws java.io.IOException; }

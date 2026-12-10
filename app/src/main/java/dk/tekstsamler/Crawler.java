@@ -457,9 +457,31 @@ public class Crawler {
 
     // ---------------------------------------------------------------- hentning
 
+    /** Giver de cookies (fx "jeg er over 18" eller login), der skal sendes med til en adresse. */
+    public interface CookieSource {
+        String cookiesFor(String url);
+    }
+
+    private CookieSource cookieSource;
+    private String userAgent = USER_AGENT;
+
+    /** Send gemte cookies med (fra appens indbyggede browser). */
+    public Crawler cookies(CookieSource c) { this.cookieSource = c; return this; }
+
+    /** Præsentér appen som denne browser (samme som den indbyggede, så sites genkender svaret). */
+    public Crawler userAgent(String ua) { if (ua != null && !ua.isEmpty()) this.userAgent = ua; return this; }
+
     private Connection.Response get(String url, boolean anyType) throws Exception {
-        return Jsoup.connect(url)
-                .userAgent(USER_AGENT)
+        Connection c = Jsoup.connect(url);
+        if (cookieSource != null) {
+            try {
+                String ck = cookieSource.cookiesFor(url);
+                if (ck != null && !ck.isEmpty()) c.header("Cookie", ck);
+            } catch (Throwable ignored) {
+            }
+        }
+        return c
+                .userAgent(userAgent)
                 .header("Accept-Language", "da,en;q=0.8")
                 .timeout(timeoutMs)
                 .followRedirects(true)

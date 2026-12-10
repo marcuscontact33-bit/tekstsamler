@@ -22,6 +22,7 @@ eller flere websites og samler dem i en zip-fil med ét Word-dokument pr. websit
 - Sidetype, dato, by og sprog ved hver side (også i `_sider.csv`).
 - Anonymisering (standard): telefonnumre, mails, links og navne fjernes, før filen gemmes (også brugernavnet på profilsider).
 - Sider der kræver JavaScript åbnes automatisk i en usynlig indbygget browser (WebView).
+- "Åbn" ved hvert website: lille browser i appen til at svare "over 18", acceptere cookies eller logge ind én gang – appen bruger svaret bagefter.
 - Kører i baggrunden – du kan slukke skærmen. **Stop og gem** gemmer det hentede indtil da.
 - Zip-filen gemmes i **Overførsler/Tekstsamler** (med en oversigt.txt) og kan åbnes eller deles direkte fra appen.
 - Du kan også dele en side fra Chrome/Samsung Internet til Tekstsamler, så tilføjes den til listen.
